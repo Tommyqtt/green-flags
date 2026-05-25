@@ -1,0 +1,25 @@
+AvoidPit Agent
+Copyright [yyyy] [Your Name]
+
+Licensed under the Apache License, Version 2.0.
+
+---
+
+This project incorporates code from the following third-party projects:
+
+MediaCrawler
+  Source:   https://github.com/NanmiCoder/MediaCrawler
+  License:  Non-commercial use only (see third_party/MediaCrawler/LICENSE)
+  Location: third_party/MediaCrawler/ (git submodule, unmodified)
+
+  IMPORTANT: MediaCrawler is licensed for educational and research purposes
+  only. Any use of this project that involves MediaCrawler must comply with
+  its non-commercial restriction. You may NOT use this project or MediaCrawler
+  for commercial purposes without obtaining a separate license from the
+  MediaCrawler author.
+
+---
+
+Platforms crawled (Xiaohongshu, Zhihu, Tieba, Bilibili) are third-party
+services. Use of their data is subject to each platform's Terms of Service.
+This project does not store, redistribute, or commercialize crawled content.

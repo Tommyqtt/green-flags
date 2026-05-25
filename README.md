@@ -1,0 +1,135 @@
+# AvoidPit Agent 避雷助手
+
+> **A Multi-Agent AI system for cross-platform Chinese UGC pitfall research, powered by LangGraph & MCP.**
+
+[![CI](https://github.com/your-username/avoidpit-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/your-username/avoidpit-agent/actions/workflows/ci.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
+[![MCP Compatible](https://img.shields.io/badge/MCP-Compatible-green.svg)](https://modelcontextprotocol.io)
+
+---
+
+> ⚠️ **Disclaimer**
+> This is a **NON-COMMERCIAL educational project**. It depends on
+> [MediaCrawler](https://github.com/NanmiCoder/MediaCrawler), licensed for learning/research only. You must:
+> - Run on your own machine (no public hosting)
+> - Respect each platform's Terms of Service
+> - Not store or redistribute crawled content
+> - Use at your own legal risk
+
+---
+
+## What it does
+
+Mainstream LLMs (ChatGPT, Perplexity) have weak coverage on Chinese UGC platforms. When you type
+`"我想避雷办理日本签证"`, AvoidPit Agent:
+
+1. **Plans** — decomposes your query into semantic angles and Chinese search keywords
+2. **Searches** — crawls Xiaohongshu, Zhihu, and Tieba posts **and their comments** (the real signal)
+3. **Filters** — removes promotional / spam content via an LLM classifier
+4. **Synthesizes** — produces a structured report with verbatim citations and source links
+5. **Reflects** — self-evaluates coverage and loops back if the report is incomplete
+
+## Demo
+
+<!-- TODO: replace with actual gif once Phase 4 is complete -->
+*Demo GIF coming in Phase 4.*
+
+## Architecture
+
+```
+User Query
+   │
+[Planner] → search plan (keywords × platforms)
+   │
+[Searcher] (parallel MCP calls) → posts + comments
+   │
+[Filter] → removes ads / spam
+   │
+[Synthesizer] → structured report with citations
+   │
+[Reflector] → sufficient? → END : loop back to Planner
+```
+
+Full architecture doc: [`docs/architecture.md`](docs/architecture.md)
+
+## Tech Stack
+
+| Layer | Choice |
+|---|---|
+| Agent framework | LangGraph |
+| LLM routing | LiteLLM (DeepSeek / Anthropic) |
+| Backend | FastAPI + Uvicorn |
+| Frontend (Phase 1) | Streamlit |
+| Frontend (Phase 4) | Next.js 14 + Vercel AI SDK |
+| MCP server | FastMCP |
+| Crawler | MediaCrawler (Playwright) |
+| Cache | Redis 7 |
+| Vector DB | Qdrant |
+| Tracing | LangSmith + OpenTelemetry |
+
+## Quickstart
+
+### Prerequisites
+
+- Python 3.11+
+- [uv](https://docs.astral.sh/uv/) package manager
+- Docker + Docker Compose
+- Playwright (`playwright install chromium`)
+- MediaCrawler cookies configured (see [`docs/mediacrawler-setup.md`](docs/mediacrawler-setup.md))
+
+### 1. Clone
+
+```bash
+git clone --recurse-submodules https://github.com/your-username/avoidpit-agent.git
+cd avoidpit-agent
+```
+
+### 2. Configure
+
+```bash
+cp .env.example .env
+# Edit .env — at minimum set DEEPSEEK_API_KEY
+```
+
+### 3. Start services
+
+```bash
+docker compose up -d redis qdrant
+```
+
+### 4. Install backend
+
+```bash
+cd backend
+uv sync
+```
+
+### 5. Run (CLI)
+
+```bash
+uv run python -m avoidpit ask "我想避雷办理日本签证"
+```
+
+### 6. Run (Streamlit UI)
+
+```bash
+cd frontend
+uv run streamlit run app.py
+```
+
+## Development Roadmap
+
+- [x] Phase 0 — Spec & repo scaffold
+- [ ] Phase 1 — MVP: end-to-end CLI on XHS (Weeks 1-2)
+- [ ] Phase 2 — MCP server extraction (Weeks 3-5)
+- [ ] Phase 3 — Multi-agent + eval (Weeks 6-8)
+- [ ] Phase 4 — Next.js frontend (Weeks 9-10)
+- [ ] Phase 5 — Launch & blog posts (Weeks 11-12)
+
+See [`docs/architecture.md`](docs/architecture.md) for the full spec.
+
+## License
+
+Your code: [Apache-2.0](LICENSE)  
+MediaCrawler dependency: non-commercial research only — see [NOTICE](NOTICE)

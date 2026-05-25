@@ -1,0 +1,5 @@
+{"id":"jp_visa_001","query":"我想避雷办理日本签证","expected_topics":["拒签红线","材料造假","领区差异","代办机构","在职证明"],"min_citations":5,"domain":"visa"}
+{"id":"medical_001","query":"避雷上海医美机构","expected_topics":["资质认证","术后纠纷","价格陷阱","黑心诊所","修复风险"],"min_citations":3,"domain":"medical"}
+{"id":"rental_001","query":"在北京租房踩坑","expected_topics":["中介骗局","二房东","押金不退","合同陷阱","黑中介"],"min_citations":3,"domain":"rental"}
+{"id":"edu_001","query":"避雷少儿英语培训机构","expected_topics":["跑路风险","课时费陷阱","外教质量","退费难","虚假宣传"],"min_citations":3,"domain":"education"}
+{"id":"electronics_001","query":"避雷二手iPhone购买","expected_topics":["翻新机","激活锁","电池健康","假冒配件","黑市来源"],"min_citations":3,"domain":"electronics"}

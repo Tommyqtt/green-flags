@@ -1,0 +1,148 @@
+# MediaCrawler Setup Guide
+
+> **Time required**: ~30–60 min for first-time setup  
+> **Difficulty**: Medium (requires a Chinese platform account)
+
+MediaCrawler is a Playwright-based browser crawler. It logs in as a real user and scrapes
+platform data. You need to provide authentication (cookies or a QR code scan) for each platform.
+
+---
+
+## 1. Add MediaCrawler as a Git Submodule
+
+```bash
+cd avoidpit-agent
+git submodule add https://github.com/NanmiCoder/MediaCrawler third_party/MediaCrawler
+git submodule update --init --recursive
+```
+
+## 2. Install Dependencies
+
+```bash
+# Install MediaCrawler's Python requirements
+cd third_party/MediaCrawler
+pip install -r requirements.txt
+
+# Install Playwright and its Chromium browser
+pip install playwright
+playwright install chromium
+```
+
+## 3. Platform Authentication
+
+MediaCrawler supports three login modes. **QR code login is the easiest for first-time setup.**
+
+### Mode A — QR Code Login (Recommended for setup)
+
+Run MediaCrawler's built-in login flow. It opens a real browser and shows a QR code.
+
+```bash
+cd third_party/MediaCrawler
+
+# For Xiaohongshu (XHS):
+python main.py --platform xhs --lt qrcode --type search --keywords "test"
+
+# For Zhihu:
+python main.py --platform zhihu --lt qrcode --type search --keywords "test"
+
+# For Tieba:
+python main.py --platform tieba --lt qrcode --type search --keywords "test"
+```
+
+Scan the QR code with the corresponding app on your phone. After login succeeds,
+MediaCrawler saves your browser session cookies. These persist in the browser data dir.
+
+### Mode B — Cookie String (Recommended for .env config)
+
+1. Log in to the platform in your regular Chrome browser
+2. Open DevTools (`F12`) → Application → Cookies
+3. Find and copy the cookie string for the platform domain
+
+| Platform | Cookie domain | Key cookies to look for |
+|---|---|---|
+| Xiaohongshu | `.xiaohongshu.com` | `web_session`, `a1`, `webId` |
+| Zhihu | `.zhihu.com` | `z_c0`, `_zap` |
+| Tieba | `.baidu.com` | `BDUSS`, `BAIDUID` |
+
+4. Paste into `.env`:
+
+```bash
+MEDIACRAWLER_XHS_COOKIE="web_session=abc123; a1=def456; ..."
+MEDIACRAWLER_ZHIHU_COOKIE="z_c0=xxx; _zap=yyy; ..."
+MEDIACRAWLER_TIEBA_COOKIE="BDUSS=xxx; BAIDUID=yyy; ..."
+```
+
+### Mode C — Phone + Password (Not recommended)
+
+Platforms often trigger CAPTCHAs or rate-limit phone login attempts.
+Stick to QR code or cookie mode.
+
+---
+
+## 4. Verify It Works
+
+After authentication, run a quick test search via MediaCrawler directly:
+
+```bash
+cd third_party/MediaCrawler
+
+# Test XHS search
+python main.py --platform xhs --lt cookie --type search --keywords "日本签证避雷" --start_page 1
+
+# Expected: you'll see posts being saved to data/xhs/search_contents_*.csv
+```
+
+If you see posts being fetched, your setup is working.
+
+---
+
+## 5. Configure AvoidPit to Use MediaCrawler
+
+The MCP adapter at `mcp-server/src/media_crawler_mcp/adapters/mediacrawler_adapter.py`
+imports from `third_party/MediaCrawler` automatically. No extra config needed beyond the
+`.env` variables above.
+
+**Phase 2 task**: Wire the adapter's `_raw_search`, `_raw_post_detail`, and `_raw_get_comments`
+methods to call the actual MediaCrawler crawlers. See the `TODO (Phase 2)` comments in the adapter file.
+
+---
+
+## 6. Common Issues
+
+### "No module named 'playwright'"
+```bash
+pip install playwright && playwright install chromium
+```
+
+### QR code expires before scan
+The QR code times out in ~20 seconds. Have your phone app ready before running the command.
+
+### "403 Forbidden" after login
+Your cookie has expired. Repeat the QR code or cookie extraction step.
+
+### XHS: posts fetched but no content (blank `desc`)
+Xiaohongshu requires a logged-in session to see full post content.
+Make sure your `web_session` cookie is valid and not expired.
+
+### Rate limit errors from the platform
+MediaCrawler's default delays should prevent this. If you see rate limits, increase
+`PER_PLATFORM_DELAY_SECONDS` in your `.env` (try `5` instead of `3`).
+
+---
+
+## 7. Cookie Refresh Schedule
+
+| Platform | Cookie lifetime | How to refresh |
+|---|---|---|
+| Xiaohongshu | 7–30 days | Re-run QR code login |
+| Zhihu | 30+ days | Re-extract from browser |
+| Tieba | 30–90 days | Re-extract from browser |
+
+---
+
+## 8. Legal Reminder
+
+- Only use these cookies with your **own accounts**
+- Only run on **your own machine**
+- Do **not** store or redistribute crawled content
+- Respect each platform's rate limits (`PER_PLATFORM_DELAY_SECONDS=3` minimum)
