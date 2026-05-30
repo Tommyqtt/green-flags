@@ -26,7 +26,7 @@ Add to `~/Library/Application Support/Claude/claude_desktop_config.json`:
     "media-crawler": {
       "command": "python",
       "args": ["-m", "media_crawler_mcp.server"],
-      "cwd": "/path/to/avoidpit-agent/mcp-server"
+      "cwd": "/path/to/green-flags/mcp-server"
     }
   }
 }

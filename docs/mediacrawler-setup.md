@@ -11,7 +11,7 @@ platform data. You need to provide authentication (cookies or a QR code scan) fo
 ## 1. Add MediaCrawler as a Git Submodule
 
 ```bash
-cd avoidpit-agent
+cd green-flags
 git submodule add https://github.com/NanmiCoder/MediaCrawler third_party/MediaCrawler
 git submodule update --init --recursive
 ```
@@ -27,6 +27,23 @@ pip install -r requirements.txt
 pip install playwright
 playwright install chromium
 ```
+
+## 2b. First-run browser setup (macOS)
+
+MediaCrawler’s default config uses CDP mode and may try to connect to Chrome on port 9222. For first-time QR login, edit `third_party/MediaCrawler/config/base_config.py`:
+
+```python
+CDP_CONNECT_EXISTING = False
+```
+
+Install Playwright Chromium with the same Python you use for `main.py`:
+
+```bash
+cd third_party/MediaCrawler
+python3.11 -m playwright install chromium
+```
+
+---
 
 ## 3. Platform Authentication
 
@@ -51,6 +68,20 @@ python main.py --platform tieba --lt qrcode --type search --keywords "test"
 
 Scan the QR code with the corresponding app on your phone. After login succeeds,
 MediaCrawler saves your browser session cookies. These persist in the browser data dir.
+
+**Why a new Chrome window opens every run (and when you still need QR):**
+
+With `CDP_CONNECT_EXISTING = False`, MediaCrawler launches a fresh Chrome window on each run. That is expected — login reuse comes from the saved profile on disk, not from reusing the same window.
+
+Login is stored in **`browser_data/cdp_xhs_user_data_dir/`** (CDP / Google Chrome). Do not confuse it with **`browser_data/xhs_user_data_dir/`**, which is only used if CDP fails and the crawler falls back to Playwright Chromium — a separate profile, so QR login there does not carry over to CDP mode.
+
+If `pong()` is `False` every time and you must scan QR on every run, common causes are:
+
+1. **CDP startup failing** — Chrome’s debug port can open before `/json/version` is ready (HTTP 502), triggering Playwright fallback with an empty profile. This repo adds a proper CDP readiness wait to reduce that.
+2. **Logging in during fallback** — If you see Playwright **Chromium** (not Google Chrome), you are in the fallback profile. Prefer fixing CDP so login stays in `cdp_xhs_user_data_dir`.
+3. **Expired session** — XHS sessions expire after days/weeks; scan QR again when that happens.
+
+After one successful QR login in **CDP mode** you should see `Login state result: True` on the next run without scanning.
 
 ### Mode B — Cookie String (Recommended for .env config)
 
@@ -87,16 +118,17 @@ After authentication, run a quick test search via MediaCrawler directly:
 cd third_party/MediaCrawler
 
 # Test XHS search
-python main.py --platform xhs --lt cookie --type search --keywords "日本签证避雷" --start_page 1
+python main.py --platform xhs --lt cookie --type search --keywords "日本签证避雷" --start 1
 
-# Expected: you'll see posts being saved to data/xhs/search_contents_*.csv
+# Expected: posts saved under third_party/MediaCrawler/data/xhs/jsonl/
+# (default SAVE_DATA_OPTION=jsonl — not CSV, and not Green Flags/data/ at repo root)
 ```
 
 If you see posts being fetched, your setup is working.
 
 ---
 
-## 5. Configure AvoidPit to Use MediaCrawler
+## 5. Configure Green Flags to Use MediaCrawler
 
 The MCP adapter at `mcp-server/src/media_crawler_mcp/adapters/mediacrawler_adapter.py`
 imports from `third_party/MediaCrawler` automatically. No extra config needed beyond the

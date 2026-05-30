@@ -4,7 +4,7 @@
 
 ## Dataset
 
-**Location**: `backend/src/avoidpit/eval/datasets/v1.jsonl`
+**Location**: `backend/src/greenflags/eval/datasets/v1.jsonl`
 
 **Format**:
 ```jsonl
@@ -27,14 +27,14 @@
 ## Judge Design
 
 - **Model**: GPT-4o (different from production model to avoid self-preference bias)
-- **Location**: `backend/src/avoidpit/eval/judges.py`
+- **Location**: `backend/src/greenflags/eval/judges.py`
 - **Rubric**: Topic coverage + specificity score, both 0–1
 
 ## Running Eval
 
 ```bash
 # CLI: single query
-uv run python -m avoidpit ask "我想避雷办理日本签证"
+uv run python -m greenflags ask "我想避雷办理日本签证"
 
 # API: batch eval job
 curl -X POST http://localhost:8000/api/eval/run \

@@ -1,0 +1,10 @@
+{"query": "我想避雷办理日本签证", "platform": "xhs", "relevant_snippet": "日本签证避雷 中青旅 拒签", "off_topic_snippet": "日本理发 豪赌 剪发", "expect_relevant": true}
+{"query": "我想避雷办理日本签证", "platform": "xhs", "relevant_snippet": "日签被拒 在职证明 踩坑", "off_topic_snippet": "日本购物 药妆 推荐", "expect_relevant": true}
+{"query": "我想避雷办理日本签证", "platform": "xhs", "relevant_snippet": "签证代办 黑店 千万别", "off_topic_snippet": "日本护士 生活 vlog", "expect_relevant": true}
+{"query": "日本签证避雷", "platform": "xhs", "relevant_snippet": "沈阳领区 日本签证 避雷", "off_topic_snippet": "亲身体验了中日关系的紧张程度", "expect_relevant": true}
+{"query": "日本签证避雷", "platform": "xhs", "relevant_snippet": "签证 踩坑 旅行社 套路", "off_topic_snippet": "日本签证 流程 所需材料", "expect_relevant": false}
+{"query": "日本签证避雷", "platform": "zhihu", "relevant_snippet": "日本签证 拒签 原因 避雷", "off_topic_snippet": "日本旅游 攻略 必去", "expect_relevant": true}
+{"query": "日本签证避雷", "platform": "zhihu", "relevant_snippet": "日签 中介 坑 血泪", "off_topic_snippet": "日本签证 多少钱 办理流程", "expect_relevant": true}
+{"query": "日本签证避雷", "platform": "tieba", "relevant_snippet": "日本签证 被拒 贴吧 踩坑", "off_topic_snippet": "日本动漫 推荐", "expect_relevant": true}
+{"query": "日本签证避雷", "platform": "tieba", "relevant_snippet": "签证 黑中介 避雷", "off_topic_snippet": "日本签证 材料清单", "expect_relevant": false}
+{"query": "留学中介避雷", "platform": "xhs", "relevant_snippet": "留学中介 避雷 骗局", "off_topic_snippet": "留学 申请 攻略 干货", "expect_relevant": true}

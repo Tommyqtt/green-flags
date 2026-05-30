@@ -17,11 +17,11 @@ jobs:
       matrix:
         include:
           - context: ./backend
-            image: ghcr.io/${{ github.repository_owner }}/avoidpit-backend
+            image: ghcr.io/${{ github.repository_owner }}/greenflags-backend
           - context: ./mcp-server
-            image: ghcr.io/${{ github.repository_owner }}/avoidpit-mcp
+            image: ghcr.io/${{ github.repository_owner }}/greenflags-mcp
           - context: ./frontend
-            image: ghcr.io/${{ github.repository_owner }}/avoidpit-frontend
+            image: ghcr.io/${{ github.repository_owner }}/greenflags-frontend
 
     steps:
       - uses: actions/checkout@v4

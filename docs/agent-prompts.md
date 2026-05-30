@@ -1,6 +1,6 @@
 # Agent Prompts — Version History
 
-Full prompt text lives in `backend/src/avoidpit/llm/prompts/`.
+Full prompt text lives in `backend/src/greenflags/llm/prompts/`.
 This document tracks changes and rationale.
 
 ## Prompt Files

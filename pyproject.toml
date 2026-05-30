@@ -22,7 +22,7 @@ select = ["E", "F", "I", "UP"]
 ignore = ["E501"]
 
 [tool.ruff.lint.isort]
-known-first-party = ["avoidpit", "media_crawler_mcp"]
+known-first-party = ["greenflags", "media_crawler_mcp"]
 
 [tool.mypy]
 python_version = "3.11"

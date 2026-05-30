@@ -1,5 +1,5 @@
 """
-AvoidPit Agent — Streamlit UI (Phase 1)
+Green Flags Agent — Streamlit UI (Phase 1)
 
 A lightweight chat interface that:
 - Accepts a Chinese query
@@ -19,7 +19,7 @@ import streamlit as st
 BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:8000")
 
 st.set_page_config(
-    page_title="避雷助手 AvoidPit Agent",
+    page_title="绿旗助手 Green Flags Agent",
     page_icon="🚩",
     layout="wide",
     initial_sidebar_state="expanded",
@@ -28,7 +28,7 @@ st.set_page_config(
 # ── Sidebar ────────────────────────────────────────────────────────────────────
 
 with st.sidebar:
-    st.title("🚩 避雷助手")
+    st.title("🚩 绿旗助手")
     st.caption("Multi-Agent Chinese UGC Pitfall Researcher")
     st.divider()
 
@@ -55,7 +55,7 @@ with st.sidebar:
 
 # ── Main ───────────────────────────────────────────────────────────────────────
 
-st.title("避雷助手 — AvoidPit Agent")
+st.title("绿旗助手 — Green Flags Agent")
 st.caption("输入你想避雷的主题，AI 自动搜索小红书、知乎等平台，生成结构化避雷报告")
 
 # Query input

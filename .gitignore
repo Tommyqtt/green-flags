@@ -66,4 +66,4 @@ third_party/MediaCrawler/browser_data/
 third_party/MediaCrawler/data/
 
 # Eval outputs
-backend/src/avoidpit/eval/outputs/
+backend/src/greenflags/eval/outputs/

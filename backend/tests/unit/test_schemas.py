@@ -1,7 +1,10 @@
 """Unit tests for Pydantic schemas."""
 
+from datetime import UTC, datetime
+
 import pytest
-from avoidpit.schemas import (
+
+from greenflags.schemas import (
     Citation,
     Comment,
     FilterDecision,
@@ -12,7 +15,6 @@ from avoidpit.schemas import (
     ReportSection,
     SearchPlan,
 )
-from datetime import datetime, timezone
 
 
 def test_platform_enum():
@@ -57,6 +59,18 @@ def test_search_plan():
     assert len(plan.keyword_groups) == 1
 
 
+def test_search_plan_intent_fields():
+    plan = SearchPlan(
+        refined_intent="用户想了解办理日本签证的踩坑点",
+        target_platforms=[Platform.XHS],
+        keyword_groups=[KeywordGroup(angle="拒签原因", keywords=["日本签证避雷"])],
+        topic_entities=["日本签证"],
+        pitfall_signals=["避雷", "踩坑"],
+    )
+    assert plan.topic_entities == ["日本签证"]
+    assert "避雷" in plan.pitfall_signals
+
+
 def test_filter_decision_confidence_range():
     with pytest.raises(Exception):
         FilterDecision(item_id="x", category="valuable", confidence=1.5, reason="test")
@@ -83,6 +97,6 @@ def test_report_model():
             )
         ],
         sources_used=10,
-        generated_at=datetime.now(tz=timezone.utc),
+        generated_at=datetime.now(tz=UTC),
     )
     assert report.sections[0].risk_level == "high"

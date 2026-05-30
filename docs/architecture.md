@@ -1,7 +1,7 @@
-# Architecture — AvoidPit Agent
+# Architecture — Green Flags Agent
 
 > Living document — update as the system evolves.  
-> Full spec lives in `../AvoidPit-Agent-SPEC.md`.
+> Full spec lives in `../AvoidPit-Agent-SPEC.md` (historical, pre-rename).
 
 ## System Diagram
 
@@ -18,7 +18,7 @@ User (Browser / CLI)
         ▼
 ┌─────────────────────────┐
 │  FastAPI Backend         │
-│  backend/src/avoidpit/  │
+│  backend/src/greenflags/│
 └─────────────────────────┘
         │ invoke
         ▼

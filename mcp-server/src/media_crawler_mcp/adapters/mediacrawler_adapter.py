@@ -52,7 +52,7 @@ def _sanitize_post(raw: dict, platform: str) -> dict:
         "upvotes": raw.get("liked_count") or raw.get("voteup_count"),
         "comment_count": raw.get("comment_count"),
         "created_at": None,  # TODO: parse platform-specific date strings
-        "url": raw.get("share_url") or raw.get("url", ""),
+        "url": raw.get("note_url") or raw.get("share_url") or raw.get("url", ""),
         "images": raw.get("image_list") or [],
     }
 

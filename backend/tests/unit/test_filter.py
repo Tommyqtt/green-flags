@@ -1,7 +1,10 @@
 """Unit tests for the heuristic pre-filter."""
 
 import pytest
-from avoidpit.agents.filter import _heuristic_filter
+
+from greenflags.agents.filter import _heuristic_filter
+from greenflags.schemas import KeywordGroup, Platform, SearchPlan
+from greenflags.tools.relevance import passes_heuristic_intent
 
 
 @pytest.mark.parametrize("content,expected", [
@@ -13,3 +16,23 @@ from avoidpit.agents.filter import _heuristic_filter
 ])
 def test_heuristic_filter(content: str, expected: bool):
     assert _heuristic_filter(content) == expected
+
+
+def test_intent_heuristic_pitfall_vs_off_topic():
+    plan = SearchPlan(
+        refined_intent="日本签证避雷",
+        target_platforms=[Platform.XHS],
+        keyword_groups=[KeywordGroup(angle="拒签", keywords=["日本签证避雷"])],
+        topic_entities=["日本签证"],
+        pitfall_signals=["避雷", "踩坑"],
+    )
+    assert passes_heuristic_intent(
+        "日本签证避雷：这家旅行社拒签率很高",
+        user_query="我想避雷办理日本签证",
+        plan=plan,
+    )
+    assert not passes_heuristic_intent(
+        "日本理发翻车，剪发像开盲盒",
+        user_query="我想避雷办理日本签证",
+        plan=plan,
+    )

@@ -1,6 +1,7 @@
 """Unit tests for the MediaCrawler adapter (stub behaviour)."""
 
 import pytest
+
 from media_crawler_mcp.adapters.mediacrawler_adapter import _hash_user_id, _sanitize_post
 
 
@@ -28,6 +29,19 @@ def test_sanitize_post_xhs():
     assert post["author_id_hash"] != "uid001"
     assert len(post["author_id_hash"]) == 64
     assert post["platform"] == "xhs"
+
+
+def test_sanitize_post_xhs_note_url():
+    raw = {
+        "note_id": "abc123",
+        "title": "日本签证避雷",
+        "desc": "内容",
+        "nickname": "用户",
+        "user_id": "uid001",
+        "note_url": "https://www.xiaohongshu.com/explore/abc123?xsec_token=xyz",
+    }
+    post = _sanitize_post(raw, "xhs")
+    assert post["url"] == raw["note_url"]
 
 
 @pytest.mark.asyncio

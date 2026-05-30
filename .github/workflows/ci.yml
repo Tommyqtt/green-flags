@@ -31,7 +31,7 @@ jobs:
         run: uv run ruff format --check .
 
       - name: Mypy (backend)
-        run: uv run mypy backend/src/avoidpit
+        run: uv run mypy backend/src/greenflags
 
       - name: Mypy (mcp-server)
         run: uv run mypy mcp-server/src/media_crawler_mcp
@@ -60,14 +60,14 @@ jobs:
         run: uv python install 3.11
 
       - name: Sync backend deps
-        run: uv sync --package avoidpit-backend --group dev
+        run: uv sync --package greenflags-backend --group dev
 
       - name: Run unit tests
         env:
           APP_ENV: development
           REDIS_URL: redis://localhost:6379
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
-        run: uv run pytest backend/tests/unit -v --cov=backend/src/avoidpit --cov-report=xml
+        run: uv run pytest backend/tests/unit -v --cov=backend/src/greenflags --cov-report=xml
 
       - name: Upload coverage
         uses: codecov/codecov-action@v4
@@ -103,10 +103,10 @@ jobs:
           submodules: recursive
 
       - name: Build backend image
-        run: docker build ./backend -t avoidpit-backend:ci
+        run: docker build ./backend -t greenflags-backend:ci
 
       - name: Build mcp-server image
-        run: docker build ./mcp-server -t avoidpit-mcp:ci
+        run: docker build ./mcp-server -t greenflags-mcp:ci
 
       - name: Build frontend image
-        run: docker build ./frontend -t avoidpit-frontend:ci
+        run: docker build ./frontend -t greenflags-frontend:ci
