@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import json
 import os
 import sys
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -22,7 +24,8 @@ import structlog
 logger = structlog.get_logger(__name__)
 
 # MediaCrawler lives in third_party/ relative to repo root
-_MC_PATH = Path(__file__).parents[6] / "third_party" / "MediaCrawler"
+# mediacrawler_adapter.py → adapters → media_crawler_mcp → src → mcp-server → repo root
+_MC_PATH = Path(__file__).resolve().parents[4] / "third_party" / "MediaCrawler"
 if str(_MC_PATH) not in sys.path and _MC_PATH.exists():
     sys.path.insert(0, str(_MC_PATH))
 
@@ -55,6 +58,77 @@ def _sanitize_post(raw: dict, platform: str) -> dict:
         "url": raw.get("note_url") or raw.get("share_url") or raw.get("url", ""),
         "images": raw.get("image_list") or [],
     }
+
+
+def _configure_xhs(keyword: str, limit: int, **kwargs: Any) -> None:
+    """Set MediaCrawler config globals for an XHS keyword search."""
+    import config as mc_config
+
+    mc_config.PLATFORM = "xhs"
+    mc_config.LOGIN_TYPE = "qrcode"
+    mc_config.CRAWLER_TYPE = "search"
+    mc_config.KEYWORDS = keyword
+    mc_config.CRAWLER_MAX_NOTES_COUNT = max(limit, 20)
+    mc_config.ENABLE_GET_COMMENTS = False
+    mc_config.SAVE_DATA_OPTION = "jsonl"
+    mc_config.ENABLE_CDP_MODE = True
+    mc_config.CDP_CONNECT_EXISTING = False
+    mc_config.HEADLESS = os.getenv("MEDIACRAWLER_HEADLESS", "false").lower() in ("1", "true", "yes")
+    mc_config.CDP_HEADLESS = mc_config.HEADLESS
+    mc_config.SAVE_LOGIN_STATE = True
+
+    sort = kwargs.get("sort")
+    if sort == "latest":
+        mc_config.SORT_TYPE = "time_descending"
+    elif sort == "hot":
+        mc_config.SORT_TYPE = "popularity_descending"
+    else:
+        mc_config.SORT_TYPE = ""
+
+
+async def _run_xhs_crawler() -> None:
+    """Run MediaCrawler XHS search; writes results to data/xhs/jsonl/."""
+    original_cwd = os.getcwd()
+    os.chdir(_MC_PATH)
+    try:
+        from main import CrawlerFactory, async_cleanup
+        import main as mc_main
+
+        crawler = CrawlerFactory.create_crawler(platform="xhs")
+        mc_main.crawler = crawler
+        await crawler.start()
+        await async_cleanup()
+    finally:
+        os.chdir(original_cwd)
+
+
+def _read_xhs_jsonl(keyword: str, limit: int) -> list[dict]:
+    """Load posts for keyword from the latest search_contents jsonl file."""
+    jsonl_dir = _MC_PATH / "data" / "xhs" / "jsonl"
+    if not jsonl_dir.is_dir():
+        return []
+
+    today_file = jsonl_dir / f"search_contents_{date.today().isoformat()}.jsonl"
+    if not today_file.exists():
+        candidates = sorted(
+            jsonl_dir.glob("search_contents_*.jsonl"),
+            key=lambda path: path.stat().st_mtime,
+        )
+        if not candidates:
+            return []
+        today_file = candidates[-1]
+
+    posts: list[dict] = []
+    with today_file.open(encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()
+            if not line:
+                continue
+            row = json.loads(line)
+            if row.get("source_keyword") == keyword:
+                posts.append(row)
+
+    return posts[-limit:]
 
 
 def _sanitize_comment(raw: dict, platform: str, parent_post_id: str) -> dict:
@@ -115,19 +189,23 @@ class MediaCrawlerAdapter:
                 logger.warning("mediacrawler_comments_failed", platform=platform, post_id=post_id, error=str(exc))
                 return []
 
-    # ── Internal raw calls (Phase 2: replace stubs with real MediaCrawler calls) ──
+    # ── Internal raw calls ───────────────────────────────────────────────────
 
     async def _raw_search(self, platform: str, keyword: str, limit: int, **kwargs: Any) -> list[dict]:
-        """
-        TODO (Phase 2): import MediaCrawler crawler and call its search method.
+        if platform != "xhs":
+            logger.info("platform_not_yet_implemented", platform=platform)
+            return []
 
-        Example for XHS:
-            from media.xhs_crawler import XhsCrawler
-            crawler = XhsCrawler()
-            return await crawler.search(keyword=keyword, page_size=limit)
-        """
-        logger.info("mediacrawler_stub_search", platform=platform, keyword=keyword)
-        return []  # stub — returns empty until Phase 2
+        if not _MC_PATH.exists():
+            logger.warning("mediacrawler_path_missing", path=str(_MC_PATH))
+            return []
+
+        logger.info("mediacrawler_xhs_search_start", keyword=keyword, limit=limit)
+        _configure_xhs(keyword, limit, **kwargs)
+        await _run_xhs_crawler()
+        posts = _read_xhs_jsonl(keyword, limit)
+        logger.info("mediacrawler_xhs_search_done", keyword=keyword, count=len(posts))
+        return posts
 
     async def _raw_post_detail(self, platform: str, post_id: str) -> dict | None:
         """TODO (Phase 2): call MediaCrawler get_note_detail or equivalent."""

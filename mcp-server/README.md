@@ -34,6 +34,15 @@ Add to `~/Library/Application Support/Claude/claude_desktop_config.json`:
 
 ## Setup
 
+From the repo root, install **all** MediaCrawler deps into the same uv venv (required for crawls — `cv2`, `aiomysql`, `pandas`, etc.):
+
+```bash
+./scripts/install_mediacrawler_deps.sh
+# same as: uv pip install -r third_party/MediaCrawler/requirements.txt
+```
+
+Use the script (not a partial `uv sync --extra`) so you get the full `requirements.txt` without version gaps.
+
 See [`../docs/mediacrawler-setup.md`](../docs/mediacrawler-setup.md) for cookie/login setup.
 
 ## Compliance

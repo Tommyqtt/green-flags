@@ -45,8 +45,47 @@ def test_sanitize_post_xhs_note_url():
 
 
 @pytest.mark.asyncio
-async def test_adapter_returns_empty_on_stub():
+async def test_adapter_search_xhs_wired(monkeypatch):
     from media_crawler_mcp.adapters.mediacrawler_adapter import get_adapter
+
+    raw_posts = [
+        {
+            "note_id": "abc123",
+            "title": "日本签证避雷",
+            "desc": "真实内容",
+            "nickname": "用户",
+            "user_id": "uid001",
+            "note_url": "https://www.xiaohongshu.com/explore/abc123",
+        }
+    ]
+
+    async def fake_run() -> None:
+        return None
+
     adapter = get_adapter()
-    results = await adapter.search("xhs", "test", limit=5)
-    assert results == []  # stub returns empty list
+    monkeypatch.setattr(
+        "media_crawler_mcp.adapters.mediacrawler_adapter._run_xhs_crawler",
+        fake_run,
+    )
+    monkeypatch.setattr(
+        "media_crawler_mcp.adapters.mediacrawler_adapter._read_xhs_jsonl",
+        lambda keyword, limit: raw_posts[:limit],
+    )
+    monkeypatch.setattr(
+        "media_crawler_mcp.adapters.mediacrawler_adapter._RATE_LIMIT_DELAY",
+        0,
+    )
+
+    results = await adapter.search("xhs", "日本签证避雷", limit=1)
+    assert len(results) == 1
+    assert results[0]["content"] == "真实内容"
+    assert results[0]["post_id"] == "abc123"
+
+
+@pytest.mark.asyncio
+async def test_adapter_unsupported_platform_returns_empty():
+    from media_crawler_mcp.adapters.mediacrawler_adapter import get_adapter
+
+    adapter = get_adapter()
+    results = await adapter.search("zhihu", "test", limit=5)
+    assert results == []

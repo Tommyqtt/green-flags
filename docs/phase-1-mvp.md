@@ -58,11 +58,11 @@ ls third_party/MediaCrawler
 MediaCrawler has its own `requirements.txt` separate from the uv workspace. Install into the **same venv** the workspace uses:
 
 ```bash
-# Activate the workspace venv first
-source "/Users/tt/Desktop/Green Flags/.venv/bin/activate"
+cd "/Users/tt/Desktop/Green Flags"
+# Install the full MediaCrawler stack into the uv workspace venv (same Python as `uv run`)
+./scripts/install_mediacrawler_deps.sh
 
-cd "/Users/tt/Desktop/Green Flags/third_party/MediaCrawler"
-pip install -r requirements.txt
+cd third_party/MediaCrawler
 
 # Install Playwright and download Chromium
 playwright install chromium
@@ -261,6 +261,8 @@ asyncio.run(main())
 ```
 
 **Exit criterion for this step:** `len(posts) > 0` and `posts[0]['content']` has real Chinese text.
+
+If you get `Got 0 posts` and logs show `mediacrawler_search_failed` with `No module named 'cv2'`, complete **Step 2** (`uv pip install -r third_party/MediaCrawler/requirements.txt`) first.
 
 ---
 
@@ -572,22 +574,24 @@ Things worth testing:
 
 ## Common Blockers and How to Handle Them
 
-### MediaCrawler: `ModuleNotFoundError` when imported from the adapter
+### MediaCrawler: `ModuleNotFoundError` (e.g. `No module named 'cv2'` or `pandas`)
 
-The adapter adds `third_party/MediaCrawler` to `sys.path` automatically:
+The adapter imports MediaCrawler, which pulls in `tools/slider_util` → **opencv** (`cv2`) and platform crawlers → **pandas**, etc. Those live in MediaCrawler’s `requirements.txt`, not in the default `uv sync` set.
 
-```python
-_MC_PATH = Path(__file__).parents[6] / "third_party" / "MediaCrawler"
-if str(_MC_PATH) not in sys.path and _MC_PATH.exists():
-    sys.path.insert(0, str(_MC_PATH))
+Fix from repo root (installs **all** of MediaCrawler’s requirements, not a subset):
+
+```bash
+./scripts/install_mediacrawler_deps.sh
 ```
 
-If `_MC_PATH.exists()` returns False, check that the submodule was added to the right path. Print it:
+Then re-run the adapter test. If you only see `mediacrawler_search_failed` with a missing-module error (`cv2`, `aiomysql`, `pandas`, …) and `Got 0 posts`, this is almost always the cause.
 
-```python
-from pathlib import Path
-p = Path("mcp-server/src/media_crawler_mcp/adapters/mediacrawler_adapter.py").resolve()
-print(p.parents[6] / "third_party" / "MediaCrawler")
+### MediaCrawler: wrong path / `_MC_PATH.exists()` is False
+
+The adapter resolves `third_party/MediaCrawler` from the repo root (`parents[4]` from `mediacrawler_adapter.py`). Verify:
+
+```bash
+uv run python -c "from media_crawler_mcp.adapters.mediacrawler_adapter import _MC_PATH; print(_MC_PATH, _MC_PATH.exists())"
 ```
 
 ### XHS: `NeedVerifyCodeException` / anti-bot challenge
