@@ -56,6 +56,7 @@ async def test_adapter_search_xhs_wired(monkeypatch):
             "nickname": "用户",
             "user_id": "uid001",
             "note_url": "https://www.xiaohongshu.com/explore/abc123",
+            "source_keyword": "日本签证避雷",
         }
     ]
 
@@ -69,7 +70,7 @@ async def test_adapter_search_xhs_wired(monkeypatch):
     )
     monkeypatch.setattr(
         "media_crawler_mcp.adapters.mediacrawler_adapter._read_xhs_jsonl",
-        lambda keyword, limit: raw_posts[:limit],
+        lambda keywords, limit: raw_posts[:limit],
     )
     monkeypatch.setattr(
         "media_crawler_mcp.adapters.mediacrawler_adapter._RATE_LIMIT_DELAY",
@@ -80,6 +81,57 @@ async def test_adapter_search_xhs_wired(monkeypatch):
     assert len(results) == 1
     assert results[0]["content"] == "真实内容"
     assert results[0]["post_id"] == "abc123"
+
+
+@pytest.mark.asyncio
+async def test_adapter_search_xhs_batch_wired(monkeypatch):
+    from media_crawler_mcp.adapters.mediacrawler_adapter import get_adapter
+
+    raw_posts = [
+        {
+            "note_id": "abc123",
+            "title": "日本签证避雷",
+            "desc": "内容A",
+            "nickname": "用户",
+            "user_id": "uid001",
+            "source_keyword": "日本签证避雷",
+        },
+        {
+            "note_id": "def456",
+            "title": "日签被拒",
+            "desc": "内容B",
+            "nickname": "用户2",
+            "user_id": "uid002",
+            "source_keyword": "日签被拒",
+        },
+    ]
+    run_calls: list[int] = []
+
+    async def fake_run() -> None:
+        run_calls.append(1)
+        return None
+
+    adapter = get_adapter()
+    monkeypatch.setattr(
+        "media_crawler_mcp.adapters.mediacrawler_adapter._run_xhs_crawler",
+        fake_run,
+    )
+    monkeypatch.setattr(
+        "media_crawler_mcp.adapters.mediacrawler_adapter._read_xhs_jsonl",
+        lambda keywords, limit: raw_posts[: limit * len(keywords)],
+    )
+    monkeypatch.setattr(
+        "media_crawler_mcp.adapters.mediacrawler_adapter._RATE_LIMIT_DELAY",
+        0,
+    )
+
+    results = await adapter.search_batch(
+        "xhs",
+        ["日本签证避雷", "日签被拒"],
+        limit_per_keyword=1,
+    )
+    assert len(results) == 2
+    assert run_calls == [1]
 
 
 @pytest.mark.asyncio

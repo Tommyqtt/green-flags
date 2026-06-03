@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import sys
 from datetime import date
@@ -31,6 +32,33 @@ if str(_MC_PATH) not in sys.path and _MC_PATH.exists():
 
 _RATE_LIMIT_DELAY = float(os.getenv("PER_PLATFORM_DELAY_SECONDS", "3"))
 _platform_locks: dict[str, asyncio.Lock] = {}
+_MEDIA_CRAWLER_FILTER_INSTALLED = False
+
+
+class _MediaCrawlerPayloadFilter(logging.Filter):
+    """Suppress huge MediaCrawler payload dumps while keeping progress logs."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        message = record.getMessage()
+        noisy_markers = (
+            "[XiaoHongShuCrawler.search] Search notes response:",
+            "[XiaoHongShuCrawler.search] Note details:",
+            "[store.xhs.update_xhs_note] xhs note:",
+            "[XiaoHongShuCrawler.get_notice_media] Crawling image mode is not enabled",
+            "[XiaoHongShuCrawler.batch_get_note_comments] Crawling comment mode is not enabled",
+            "[get_note_detail_async_task] Sleeping for",
+        )
+        return not any(marker in message for marker in noisy_markers)
+
+
+def _install_mediacrawler_log_filter() -> None:
+    global _MEDIA_CRAWLER_FILTER_INSTALLED
+    mediacrawler_logger = logging.getLogger("MediaCrawler")
+    if not _MEDIA_CRAWLER_FILTER_INSTALLED:
+        mediacrawler_logger.addFilter(_MediaCrawlerPayloadFilter())
+        _MEDIA_CRAWLER_FILTER_INSTALLED = True
+    # The adapter emits concise crawl start/done logs; keep MediaCrawler warnings/errors only.
+    mediacrawler_logger.setLevel(logging.WARNING)
 
 
 def _get_lock(platform: str) -> asyncio.Lock:
@@ -60,21 +88,46 @@ def _sanitize_post(raw: dict, platform: str) -> dict:
     }
 
 
-def _configure_xhs(keyword: str, limit: int, **kwargs: Any) -> None:
+def _normalize_keywords(keywords: list[str] | str) -> list[str]:
+    if isinstance(keywords, str):
+        keywords = [keywords]
+    return list(dict.fromkeys(k.strip() for k in keywords if k and k.strip()))
+
+
+def _cap_keywords(keywords: list[str]) -> list[str]:
+    """Limit keywords per browser session (0 = no cap)."""
+    max_run = int(os.getenv("MEDIACRAWLER_MAX_KEYWORDS_PER_RUN", "0"))
+    if max_run > 0:
+        return keywords[:max_run]
+    return keywords
+
+
+def _configure_xhs(keywords: list[str] | str, limit_per_keyword: int, **kwargs: Any) -> None:
     """Set MediaCrawler config globals for an XHS keyword search."""
     import config as mc_config
 
+    keyword_list = _cap_keywords(_normalize_keywords(keywords))
+    if not keyword_list:
+        raise ValueError("At least one keyword is required for XHS search")
+
+    xhs_cookie = os.getenv("MEDIACRAWLER_XHS_COOKIE", "").strip()
+
     mc_config.PLATFORM = "xhs"
-    mc_config.LOGIN_TYPE = "qrcode"
+    mc_config.LOGIN_TYPE = "cookie" if xhs_cookie else "qrcode"
+    mc_config.COOKIES = xhs_cookie
     mc_config.CRAWLER_TYPE = "search"
-    mc_config.KEYWORDS = keyword
-    mc_config.CRAWLER_MAX_NOTES_COUNT = max(limit, 20)
+    mc_config.KEYWORDS = ",".join(keyword_list)
+    mc_config.CRAWLER_MAX_NOTES_COUNT = max(limit_per_keyword, 20)
     mc_config.ENABLE_GET_COMMENTS = False
     mc_config.SAVE_DATA_OPTION = "jsonl"
     mc_config.ENABLE_CDP_MODE = True
     mc_config.CDP_CONNECT_EXISTING = False
-    mc_config.HEADLESS = os.getenv("MEDIACRAWLER_HEADLESS", "false").lower() in ("1", "true", "yes")
-    mc_config.CDP_HEADLESS = mc_config.HEADLESS
+    # QR login needs a visible browser; headless CDP often fails and breaks scan detection.
+    headless = os.getenv("MEDIACRAWLER_HEADLESS", "false").lower() in ("1", "true", "yes")
+    if mc_config.LOGIN_TYPE == "qrcode":
+        headless = False
+    mc_config.HEADLESS = headless
+    mc_config.CDP_HEADLESS = headless
     mc_config.SAVE_LOGIN_STATE = True
 
     sort = kwargs.get("sort")
@@ -88,12 +141,15 @@ def _configure_xhs(keyword: str, limit: int, **kwargs: Any) -> None:
 
 async def _run_xhs_crawler() -> None:
     """Run MediaCrawler XHS search; writes results to data/xhs/jsonl/."""
+    _install_mediacrawler_log_filter()
     original_cwd = os.getcwd()
     os.chdir(_MC_PATH)
     try:
         from main import CrawlerFactory, async_cleanup
         import main as mc_main
 
+        # MediaCrawler imports reset its logger to INFO; re-apply after imports.
+        _install_mediacrawler_log_filter()
         crawler = CrawlerFactory.create_crawler(platform="xhs")
         mc_main.crawler = crawler
         await crawler.start()
@@ -102,8 +158,12 @@ async def _run_xhs_crawler() -> None:
         os.chdir(original_cwd)
 
 
-def _read_xhs_jsonl(keyword: str, limit: int) -> list[dict]:
-    """Load posts for keyword from the latest search_contents jsonl file."""
+def _read_xhs_jsonl(keywords: list[str] | str, limit_per_keyword: int) -> list[dict]:
+    """Load posts for one or more keywords from the latest search_contents jsonl file."""
+    keyword_list = _normalize_keywords(keywords)
+    if not keyword_list:
+        return []
+
     jsonl_dir = _MC_PATH / "data" / "xhs" / "jsonl"
     if not jsonl_dir.is_dir():
         return []
@@ -118,17 +178,22 @@ def _read_xhs_jsonl(keyword: str, limit: int) -> list[dict]:
             return []
         today_file = candidates[-1]
 
-    posts: list[dict] = []
+    keyword_set = set(keyword_list)
+    by_keyword: dict[str, list[dict]] = {keyword: [] for keyword in keyword_list}
     with today_file.open(encoding="utf-8") as handle:
         for line in handle:
             line = line.strip()
             if not line:
                 continue
             row = json.loads(line)
-            if row.get("source_keyword") == keyword:
-                posts.append(row)
+            source_keyword = row.get("source_keyword")
+            if source_keyword in keyword_set:
+                by_keyword[source_keyword].append(row)
 
-    return posts[-limit:]
+    posts: list[dict] = []
+    for keyword in keyword_list:
+        posts.extend(by_keyword[keyword][-limit_per_keyword:])
+    return posts
 
 
 def _sanitize_comment(raw: dict, platform: str, parent_post_id: str) -> dict:
@@ -155,14 +220,37 @@ class MediaCrawlerAdapter:
 
     async def search(self, platform: str, keyword: str, limit: int = 20, **kwargs: Any) -> list[dict]:
         """Search a platform and return sanitized post dicts."""
+        return await self.search_batch(platform, [keyword], limit_per_keyword=limit, **kwargs)
+
+    async def search_batch(
+        self,
+        platform: str,
+        keywords: list[str],
+        limit_per_keyword: int = 20,
+        **kwargs: Any,
+    ) -> list[dict]:
+        """Search multiple keywords in one browser session and return sanitized posts."""
         lock = _get_lock(platform)
         async with lock:
+            keyword_list = _cap_keywords(_normalize_keywords(keywords))
+            if not keyword_list:
+                return []
             try:
-                raw_posts = await self._raw_search(platform, keyword, limit, **kwargs)
+                raw_posts = await self._raw_search_batch(
+                    platform,
+                    keyword_list,
+                    limit_per_keyword,
+                    **kwargs,
+                )
                 await asyncio.sleep(_RATE_LIMIT_DELAY)
                 return [_sanitize_post(p, platform) for p in raw_posts]
             except Exception as exc:
-                logger.warning("mediacrawler_search_failed", platform=platform, keyword=keyword, error=str(exc))
+                logger.warning(
+                    "mediacrawler_search_batch_failed",
+                    platform=platform,
+                    keywords=keyword_list,
+                    error=str(exc),
+                )
                 return []
 
     async def get_post_detail(self, platform: str, post_id: str) -> dict | None:
@@ -191,7 +279,13 @@ class MediaCrawlerAdapter:
 
     # ── Internal raw calls ───────────────────────────────────────────────────
 
-    async def _raw_search(self, platform: str, keyword: str, limit: int, **kwargs: Any) -> list[dict]:
+    async def _raw_search_batch(
+        self,
+        platform: str,
+        keywords: list[str],
+        limit_per_keyword: int,
+        **kwargs: Any,
+    ) -> list[dict]:
         if platform != "xhs":
             logger.info("platform_not_yet_implemented", platform=platform)
             return []
@@ -200,11 +294,23 @@ class MediaCrawlerAdapter:
             logger.warning("mediacrawler_path_missing", path=str(_MC_PATH))
             return []
 
-        logger.info("mediacrawler_xhs_search_start", keyword=keyword, limit=limit)
-        _configure_xhs(keyword, limit, **kwargs)
+        keyword_list = _cap_keywords(_normalize_keywords(keywords))
+        if not keyword_list:
+            return []
+
+        logger.info(
+            "mediacrawler_xhs_search_start",
+            keywords=keyword_list,
+            limit_per_keyword=limit_per_keyword,
+        )
+        _configure_xhs(keyword_list, limit_per_keyword, **kwargs)
         await _run_xhs_crawler()
-        posts = _read_xhs_jsonl(keyword, limit)
-        logger.info("mediacrawler_xhs_search_done", keyword=keyword, count=len(posts))
+        posts = _read_xhs_jsonl(keyword_list, limit_per_keyword)
+        logger.info(
+            "mediacrawler_xhs_search_done",
+            keywords=keyword_list,
+            count=len(posts),
+        )
         return posts
 
     async def _raw_post_detail(self, platform: str, post_id: str) -> dict | None:

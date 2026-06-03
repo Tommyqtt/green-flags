@@ -39,6 +39,30 @@ settings = get_settings()
 
 BATCH_SIZE = 20
 
+MAKING_INTENT_TERMS = ("做", "制作", "自制", "烘焙", "甜品", "蛋糕")
+MAKING_PROCESS_TERMS = (
+    "做",
+    "自制",
+    "配方",
+    "比例",
+    "步骤",
+    "搅拌",
+    "打发",
+    "吉利丁",
+    "奶油",
+    "蛋白",
+    "冷藏",
+    "冷冻",
+    "凝固",
+    "淋面",
+    "饼底",
+    "奥利奥",
+    "糊",
+    "稀",
+    "翻车",
+)
+PURCHASE_CONTEXT_TERMS = ("店", "探店", "餐厅", "brunch", "盒马", "买", "购买", "价格", "推荐这个")
+
 FILTER_SYSTEM_PROMPT = """\
 You are a content quality classifier for Chinese UGC posts and comments.
 The user is researching "避雷" (pitfall avoidance): real negative experiences, warnings,
@@ -106,6 +130,21 @@ def _ensure_plan_signals(plan: SearchPlan | None) -> SearchPlan | None:
     return plan
 
 
+def _is_making_intent(state: GraphState) -> bool:
+    plan = state.get("current_plan")
+    text = state["user_query"]
+    if plan:
+        text += f" {plan.refined_intent} " + " ".join(plan.topic_entities)
+    return any(term in text for term in MAKING_INTENT_TERMS)
+
+
+def _matches_making_process(text: str) -> bool:
+    has_process_signal = any(term in text for term in MAKING_PROCESS_TERMS)
+    has_purchase_context = any(term.lower() in text.lower() for term in PURCHASE_CONTEXT_TERMS)
+    # Purchase/restaurant reviews can mention the topic and "踩雷" but are weak evidence for how to make it.
+    return has_process_signal and not (has_purchase_context and "第一次做" not in text and "自制" not in text)
+
+
 async def _classify_batch(llm, items: list[dict], intent_context: str) -> list[FilterDecision]:
     """Run LLM classification on a batch of items."""
     prompt_items = json.dumps(items, ensure_ascii=False)
@@ -129,6 +168,39 @@ async def filter_node(state: GraphState) -> GraphState:
     corpus = state["raw_corpus"]
     if corpus is None:
         raise ValueError("filter_node called without raw_corpus")
+
+    # ── Phase 1 stub: passthrough — copy raw_corpus to filtered_corpus ────────
+    making_intent = _is_making_intent(state)
+    retained_posts = []
+    decisions: list[FilterDecision] = []
+    for post in corpus.posts:
+        text = f"{post.title} {post.content}".strip()
+        if making_intent and not _matches_making_process(text):
+            decisions.append(
+                FilterDecision(
+                    item_id=f"post:{post.post_id}",
+                    category="off_topic",
+                    confidence=0.85,
+                    reason="purchase/restaurant review is weak evidence for a making-process query",
+                )
+            )
+            continue
+        retained_posts.append(post)
+
+    passthrough = FilteredCorpus(
+        posts=retained_posts,
+        comments=corpus.comments,
+        decisions=decisions,
+        retained_ratio=(len(retained_posts) + len(corpus.comments)) / max(1, len(corpus.posts) + len(corpus.comments)),
+    )
+    logger.info(
+        "filter_node_passthrough_phase1",
+        posts=len(retained_posts),
+        rejected=len(decisions),
+        comments=len(corpus.comments),
+    )
+    return {**state, "filtered_corpus": passthrough}
+    # ── End Phase 1 stub — restore logic below in Phase 3 ─────────────────────
 
     plan = _ensure_plan_signals(state.get("current_plan"))
     user_query = state["user_query"]

@@ -30,6 +30,18 @@ You will make two small code changes to enable this simplified path before wirin
 - Xiaohongshu account on your phone (QR code login)
 - Docker running (Redis + Qdrant containers from Phase 0)
 
+### Conventions (read once)
+
+
+| Topic                 | Use this                                                           | Avoid                                                                                                     |
+| --------------------- | ------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------- |
+| Python / deps         | `uv run …` from repo root (or `cd backend` for `greenflags`)       | Bare `python` / `pip install` unless noted                                                                |
+| MediaCrawler deps     | `./scripts/install_mediacrawler_deps.sh` (full `requirements.txt`) | Partial installs (`uv sync --extra mediacrawler` only) — causes `No module named 'cv2'`, `aiomysql`, etc. |
+| FastMCP 3.x           | `await mcp.list_tools()`                                           | `mcp._tool_manager` (removed in FastMCP 3)                                                                |
+| Adapter path          | `_MC_PATH` = `parents[4]` → `third_party/MediaCrawler`             | `parents[6]` (wrong — points outside the repo)                                                            |
+| Empty adapter results | Read logs for `mediacrawler_search_failed`                         | Assuming crawl worked when `Got 0 posts`                                                                  |
+
+
 ---
 
 ## Step 1 — Add MediaCrawler as a Submodule
@@ -64,14 +76,15 @@ cd "/Users/tt/Desktop/Green Flags"
 
 cd third_party/MediaCrawler
 
-# Install Playwright and download Chromium
-playwright install chromium
+# Install Playwright Chromium for the same venv as `uv run`
+cd "/Users/tt/Desktop/Green Flags"
+uv run playwright install chromium
 ```
 
 Verify Playwright:
 
 ```bash
-python -c "from playwright.sync_api import sync_playwright; print('playwright ok')"
+uv run python -c "from playwright.sync_api import sync_playwright; print('playwright ok')"
 ```
 
 **Learn:** MediaCrawler drives a real headless Chrome browser via Playwright. It logs in as a real user — without a valid session, platforms return empty results or 403s.
@@ -87,7 +100,7 @@ This is the most important step in Phase 1. No code to write — only browser in
 ```bash
 cd "/Users/tt/Desktop/Green Flags/third_party/MediaCrawler"
 
-python main.py --platform xhs --lt qrcode --type search --keywords "test"
+uv run python main.py --platform xhs --lt qrcode --type search --keywords "test"
 ```
 
 A browser window will open and show a QR code. Open the **Xiaohongshu app** on your phone → Profile → top-right scan icon → scan. You have ~20 seconds.
@@ -97,7 +110,7 @@ After scanning: the terminal will start fetching posts. Ctrl-C once you see it w
 ### 3b — Verify it fetches real data
 
 ```bash
-python main.py --platform xhs --lt cookie --type search --keywords "日本签证避雷" --start 1
+uv run python main.py --platform xhs --lt cookie --type search --keywords "日本签证避雷" --start 1
 ```
 
 Expected: posts saved under **MediaCrawler’s repo** (paths are relative to where you run `main.py`):
@@ -135,17 +148,17 @@ CDP_CONNECT_EXISTING = False  # MediaCrawler launches Chrome for you
 Playwright’s bundled Chromium is not installed for the Python you use to run MediaCrawler. Install with the **same** interpreter as `main.py`:
 
 ```bash
-cd third_party/MediaCrawler
-python3.11 -m playwright install chromium
+cd "/Users/tt/Desktop/Green Flags"
+uv run playwright install chromium
 ```
 
-(Using `playwright install` without `python3.11 -m` can install browsers for a different Python than the one running `main.py`.)
+(Using a system `playwright install` can target a different Python than `uv run`.)
 
 **Retry after both fixes:**
 
 ```bash
-cd third_party/MediaCrawler
-python3.11 main.py --platform xhs --lt qrcode --type search --keywords "test"
+cd "/Users/tt/Desktop/Green Flags/third_party/MediaCrawler"
+uv run python main.py --platform xhs --lt qrcode --type search --keywords "test"
 ```
 
 You should see Chrome open (not 60s of port-9222 warnings), then a QR code. Have the Xiaohongshu app ready before running.
@@ -179,14 +192,15 @@ Key things to find and note down:
 3. What does each method return, and what format is the data in?
 4. How does it accept cookies? (config object, env var, or file?)
 
-**Exercise:** Write a standalone 20-line Python script that imports MediaCrawler and calls one XHS search, then `print()` the raw result. Do this **before** touching the adapter. Save it as `/tmp/mc_test.py`.
+**Exercise:** Write a short script that runs one XHS search via `CrawlerFactory` (see `third_party/MediaCrawler/tmp/mc_test.py` for a template). Results land in `data/xhs/jsonl/` — MediaCrawler does not return posts in memory.
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags"
-uv run python /tmp/mc_test.py
+cd "/Users/tt/Desktop/Green Flags/third_party/MediaCrawler"
+uv run python tmp/mc_test.py
+# Then: head -1 data/xhs/jsonl/search_contents_*.jsonl
 ```
 
-When that script returns real posts, you're ready to wire the adapter.
+When jsonl has real `note_id` / `desc` lines, you're ready to wire the adapter.
 
 ---
 
@@ -194,41 +208,18 @@ When that script returns real posts, you're ready to wire the adapter.
 
 **File:** `mcp-server/src/media_crawler_mcp/adapters/mediacrawler_adapter.py`
 
-The three stub methods are your work for Phase 1:
+Phase 1 implements `**_raw_search` for XHS only**. `_raw_post_detail` and `_raw_get_comments` stay stubbed until later.
 
-```python
-async def _raw_search(self, platform: str, keyword: str, limit: int, **kwargs) -> list[dict]:
-    ...  # currently returns []
+### How it works (jsonl readback)
 
-async def _raw_post_detail(self, platform: str, post_id: str) -> dict | None:
-    ...  # currently returns None
+MediaCrawler’s `XiaoHongShuCrawler.search()` **writes** posts via `xhs_store` to jsonl — it does not return a list. The adapter therefore:
 
-async def _raw_get_comments(self, platform: str, post_id: str, limit: int) -> list[dict]:
-    ...  # currently returns []
-```
+1. Sets `config.`* for the keyword (`_configure_xhs`)
+2. Runs `CrawlerFactory.create_crawler("xhs").start()` inside `third_party/MediaCrawler` (`_run_xhs_crawler`)
+3. Reads matching lines from `data/xhs/jsonl/search_contents_YYYY-MM-DD.jsonl` (`_read_xhs_jsonl`)
+4. Returns raw dicts; `search()` sanitizes them via `_sanitize_post`
 
-### Phase 1 scope: XHS only
-
-For `_raw_search`, start with XHS only. Add a platform check:
-
-```python
-async def _raw_search(self, platform: str, keyword: str, limit: int, **kwargs) -> list[dict]:
-    if platform != "xhs":
-        logger.info("platform_not_yet_implemented", platform=platform)
-        return []
-    # Your implementation here, based on what you learned in Step 4
-    ...
-```
-
-**What to implement based on your Step 4 research:**
-
-The exact API depends on what you found in MediaCrawler's source. Generally it will be something like:
-
-```python
-# Pattern — fill in based on what you actually read
-from media_platform.xhs.core import XiaoHongShuCrawler  # adjust path
-# ... configure cookies, call search method, return raw post list
-```
+`_MC_PATH` must resolve to the repo’s submodule (`Path(__file__).resolve().parents[4] / "third_party" / "MediaCrawler"`).
 
 The adapter already handles:
 
@@ -244,8 +235,6 @@ So you only need to return a `list[dict]` of raw post dicts. `_sanitize_post` no
 cd "/Users/tt/Desktop/Green Flags"
 uv run python -c "
 import asyncio
-from mcp-server.src.media_crawler_mcp.adapters.mediacrawler_adapter import get_adapter
-# or via the installed package:
 from media_crawler_mcp.adapters.mediacrawler_adapter import get_adapter
 
 async def main():
@@ -253,8 +242,9 @@ async def main():
     posts = await adapter.search('xhs', '日本签证避雷', limit=5)
     print(f'Got {len(posts)} posts')
     if posts:
-        print('First post keys:', list(posts[0].keys()))
+        print('Keys:', list(posts[0].keys()))
         print('Content preview:', posts[0]['content'][:100])
+        print('URL:', posts[0]['url'])
 
 asyncio.run(main())
 "
@@ -262,7 +252,11 @@ asyncio.run(main())
 
 **Exit criterion for this step:** `len(posts) > 0` and `posts[0]['content']` has real Chinese text.
 
-If you get `Got 0 posts` and logs show `mediacrawler_search_failed` with `No module named 'cv2'`, complete **Step 2** (`uv pip install -r third_party/MediaCrawler/requirements.txt`) first.
+If you get `Got 0 posts`, check logs (do not trust the count alone):
+
+- `mediacrawler_search_failed` + `No module named '…'` → run **Step 2** (`./scripts/install_mediacrawler_deps.sh`)
+- `mediacrawler_path_missing` → submodule/path issue; verify `_MC_PATH.exists()` (see Common Blockers)
+- Crawl ran but `count=0` → jsonl has no rows for that `source_keyword`; re-run Step 3 or check keyword spelling
 
 ---
 
@@ -275,34 +269,42 @@ cd "/Users/tt/Desktop/Green Flags/mcp-server"
 uv run python -c "
 import asyncio
 from media_crawler_mcp.server import mcp
-print('MCP server tools:', [t.name for t in mcp._tool_manager.list_tools()])
+
+async def main():
+    tools = await mcp.list_tools()
+    print('MCP server tools:', [t.name for t in tools])
+
+asyncio.run(main())
 "
 ```
 
-You should see: `['search_xhs', 'search_zhihu', 'search_tieba', 'search_bilibili', 'get_post_detail', 'get_comments', 'health_check']`
+You should see: `search_xhs`, `get_xhs_post_detail`, `search_zhihu`, `search_tieba`, `search_bilibili`, `get_post_detail`, `get_comments`, `health_check`
 
-Then test a real tool call via the MCP client:
+Then test a real tool call via the MCP client (uses `.env` at repo root — `MCP_SERVER_PATH=./mcp-server`):
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags/backend"
+cd "/Users/tt/Desktop/Green Flags"
 uv run python -c "
 import asyncio
-import os
-os.environ['MCP_TRANSPORT'] = 'stdio'
-os.environ['MCP_SERVER_PATH'] = '../mcp-server'
-
 from greenflags.tools.mcp_client import get_mcp_client
 
 async def main():
     client = get_mcp_client()
     tools = await client.list_tools()
     print('Available tools:', tools)
-    posts = await client.call_tool('search_xhs', {'keyword': '日本签证避雷', 'limit': 3})
+    posts = await client.call_tool('search_xhs', {'keyword': '香港海洋公园避雷·', 'limit': 3})
     print(f'Got {len(posts)} posts via MCP')
+    if posts:
+        print('Preview:', posts[0].get('content', '')[:80])
+    await client.disconnect()
 
 asyncio.run(main())
 "
 ```
+
+Run from **repo root** so `.env` loads (`MCP_SERVER_PATH=./mcp-server`). The client resolves that path against the repo root automatically; legacy `../mcp-server` in `.env` still works via fallback.
+
+**Note:** `search_xhs` via MCP runs a full MediaCrawler crawl (Chrome, 1–3 min). For a quick wiring check, use `list_tools` only first.
 
 **Learn:** This is the exact code path the Searcher agent uses (`tools/mcp_client.py → call_tool`). You're testing the full chain: MCP client → stdio transport → MCP server subprocess → adapter → MediaCrawler.
 
@@ -470,9 +472,10 @@ Expected: 3–5 keyword groups with colloquial Chinese terms (避雷, 踩坑, et
 
 **Troubleshoot prompt issues here.** If keywords look too formal, edit `PLANNER_SYSTEM_PROMPT` in `planner.py` or its template in `llm/prompts/planner.md`.
 
-### 8b — Searcher alone (needs adapter wired from Step 5)
+### 8b — Searcher alone (needs adapter wired from Step 5 + Step 6.5 for typed `Post` models)
 
 ```bash
+cd "/Users/tt/Desktop/Green Flags/backend"
 uv run python -c "
 import asyncio
 from greenflags.agents.planner import planner_node
@@ -499,7 +502,7 @@ async def main():
     corpus = result['raw_corpus']
     print(f'Posts: {len(corpus.posts)}, Comments: {len(corpus.comments)}')
     if corpus.posts:
-        print('Sample post:', corpus.posts[0]['content'][:100])
+        print('Sample post:', corpus.posts[0].content[:100])
 
 asyncio.run(main())
 "
@@ -564,8 +567,8 @@ Things worth testing:
 ## Phase 1 Exit Criteria
 
 - `third_party/MediaCrawler` submodule added and XHS search returns real posts via `main.py`
-- `_raw_search` implemented for XHS; adapter test `test_adapter_returns_empty_on_stub` no longer appropriate (update it)
-- MCP server `list_tools()` works via stdio transport
+- `_raw_search` implemented for XHS; `mcp-server/tests/test_adapter.py` includes wired + sanitize tests
+- MCP server `await mcp.list_tools()` works; stdio client `list_tools()` / `search_xhs` work
 - `uv run pytest backend/tests mcp-server/tests -v` all pass
 - `uv run python -m greenflags ask "我想避雷办理日本签证"` produces a report with ≥ 3 real citations from XHS
 - Dev journal updated: what you learned about MediaCrawler's API, any surprises
@@ -604,7 +607,7 @@ The platform detected automation. Solutions:
 
 ### Synthesizer: `json.JSONDecodeError`
 
-DeepSeek occasionally wraps JSON in markdown fences (````json ... ````) despite instructions. Add a strip in `synthesizer.py`:
+DeepSeek occasionally wraps JSON in markdown fences (`json ...` ) despite instructions. Add a strip in `synthesizer.py`:
 
 ```python
 raw = response.content if hasattr(response, "content") else str(response)
@@ -628,9 +631,33 @@ print(corpus_context[:2000])
 
 If posts have no content (`desc` is empty), your XHS login session may have expired — re-authenticate.
 
-### MCP stdio transport: subprocess not found
+### MCP stdio: `FileNotFoundError: '../mcp-server'`
 
-`mcp_client.py` launches `python -m media_crawler_mcp.server` as a subprocess. It needs to find the right Python. Check `MCP_SERVER_PATH` in `.env` points to `./mcp-server`.
+`MCP_SERVER_PATH` was relative to your shell cwd, not the repo. Use `./mcp-server` in root `.env`, or rely on config auto-resolution (falls back to `repo/mcp-server`).
+
+### MCP stdio: `Failed to parse JSONRPC` / FastMCP banner on stdout
+
+MCP stdio requires **only JSON-RPC on stdout**. FastMCP’s banner and `logger.info` on the server break the client. The repo sets `FASTMCP_LOG_ENABLED=false`, `FASTMCP_SHOW_SERVER_BANNER=false`, and `show_banner=False` in `server.py`. If you still see parse errors, ensure you are on the latest `mcp_client.py` / `server.py`.
+
+### MCP stdio: `RuntimeError: cancel scope` on exit
+
+Harmless-looking traceback when tearing down the subprocess (`AsyncExitStack` + anyio `stdio_client` bug). Fixed in `mcp_client.py` by closing `ClientSession` then `stdio_client` explicitly. After updating, `await client.disconnect()` should exit cleanly with no error.
+
+### FastMCP 3.x: `AttributeError: '_tool_manager'`
+
+Older snippets used `mcp._tool_manager.list_tools()`. In FastMCP 3+, use:
+
+```python
+tools = await mcp.list_tools()
+names = [t.name for t in tools]
+```
+
+### Adapter / MCP: `Got 0 posts` but no obvious error
+
+`adapter.search()` catches exceptions and returns `[]`. Always read structlog lines:
+
+- `mediacrawler_search_failed` — import or crawl failure (fix deps or login)
+- `mediacrawler_xhs_search_done count=0` — crawl finished but jsonl had no rows for that keyword
 
 ---
 

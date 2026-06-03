@@ -40,6 +40,9 @@ Rules:
    "medium" = moderate inconvenience, "low" = minor annoyance.
 4. The summary should be 2-3 sentences in Chinese.
 5. recommended_action should be a concrete, actionable step.
+6. Do NOT introduce causes, temperatures, ingredients, or procedural advice that is not explicitly supported by the corpus.
+7. If the corpus is sparse or mixed-quality, produce fewer sections and state the evidence limitation in the summary.
+8. Phrase causal explanations as "用户提到/帖子显示/可能与...有关" unless the corpus explicitly proves the cause.
 
 Respond ONLY with a JSON object (no markdown fences) matching this schema:
 {
@@ -94,6 +97,16 @@ async def synthesizer_node(state: GraphState) -> GraphState:
 
     if corpus is None:
         raise ValueError("synthesizer_node called without filtered_corpus")
+
+    if not corpus.posts and not corpus.comments:
+        report = Report(
+            title="证据不足，暂不生成避雷结论",
+            summary="本次检索没有获得可用的用户帖子或评论，因此不能可靠总结避雷结论。建议扩大或调整关键词后再试。",
+            sections=[],
+            sources_used=0,
+            generated_at=datetime.now(tz=UTC),
+        )
+        return {**state, "report": report}
 
     logger.info(
         "synthesizer_node_start",

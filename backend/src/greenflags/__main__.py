@@ -7,6 +7,9 @@ Usage:
 """
 
 import asyncio
+import logging
+import os
+import warnings
 
 import click
 import uvicorn
@@ -14,6 +17,13 @@ from rich.console import Console
 from rich.markdown import Markdown
 
 console = Console()
+
+
+def _quiet_startup_loggers() -> None:
+    """Keep optional provider preload warnings out of the CLI output."""
+    os.environ.setdefault("LITELLM_LOG", "ERROR")
+    logging.getLogger("LiteLLM").setLevel(logging.ERROR)
+    logging.getLogger("litellm").setLevel(logging.ERROR)
 
 
 @click.group()
@@ -32,18 +42,22 @@ def ask(query: str, platforms: str, deep: bool, json_output: bool) -> None:
 
 
 async def _ask(query: str, platforms: str, deep: bool, json_output: bool) -> None:
-    from greenflags.agents.graph import build_graph
+    _quiet_startup_loggers()
+
+    from greenflags.agents.graph import build_graph, graph_invoke_config
     from greenflags.config import get_settings
+    from greenflags.tools.mcp_client import close_mcp_client
 
     get_settings()
     console.print(f"[bold cyan]Query:[/] {query}")
     console.print(f"[dim]Platforms: {platforms} | Deep: {deep}[/]\n")
 
     graph = build_graph()
+    session_id = "cli"
 
     initial_state = {
         "user_query": query,
-        "session_id": "cli",
+        "session_id": session_id,
         "iteration": 0,
         "current_plan": None,
         "plan_history": [],
@@ -55,8 +69,24 @@ async def _ask(query: str, platforms: str, deep: bool, json_output: bool) -> Non
         "trace_events": [],
     }
 
-    # TODO: implement streaming output — for now run synchronously
-    result = await graph.ainvoke(initial_state)
+    try:
+        # TODO: implement streaming output — for now run synchronously
+        with warnings.catch_warnings(record=True) as caught_warnings:
+            warnings.simplefilter("always")
+            result = await graph.ainvoke(initial_state, graph_invoke_config(session_id))
+        for warning in caught_warnings:
+            message = str(warning.message)
+            if "Pydantic serializer warnings" in message:
+                continue
+            else:
+                warnings.warn_explicit(
+                    warning.message,
+                    warning.category,
+                    warning.filename,
+                    warning.lineno,
+                )
+    finally:
+        await close_mcp_client()
 
     if result.get("report"):
         report = result["report"]

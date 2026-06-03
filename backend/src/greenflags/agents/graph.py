@@ -22,6 +22,11 @@ from greenflags.agents.state import GraphState
 from greenflags.agents.synthesizer import synthesizer_node
 
 
+def graph_invoke_config(session_id: str) -> dict:
+    """LangGraph checkpointer requires a thread_id in configurable."""
+    return {"configurable": {"thread_id": session_id}}
+
+
 def _route_after_reflector(state: GraphState) -> str:
     """Conditional edge: loop back to planner or finish."""
     return "planner" if state["should_loop"] else END

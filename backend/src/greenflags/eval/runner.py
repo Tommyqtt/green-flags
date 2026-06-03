@@ -15,8 +15,9 @@ from typing import Any
 
 import structlog
 
-from greenflags.agents.graph import build_graph
+from greenflags.agents.graph import build_graph, graph_invoke_config
 from greenflags.eval.judges import score_report
+from greenflags.tools.mcp_client import close_mcp_client
 
 logger = structlog.get_logger(__name__)
 
@@ -62,7 +63,8 @@ async def run_dataset(dataset: str = "v1", query_ids: list[str] | None = None) -
         }
 
         try:
-            final_state = await graph.ainvoke(initial_state)
+            session_id = initial_state["session_id"]
+            final_state = await graph.ainvoke(initial_state, graph_invoke_config(session_id))
             latency_ms = (time.time() - start) * 1000
             report = final_state.get("report")
 
@@ -88,6 +90,8 @@ async def run_dataset(dataset: str = "v1", query_ids: list[str] | None = None) -
                 "query": item["query"],
                 "error": str(exc),
             }
+        finally:
+            await close_mcp_client()
 
         results.append(result)
         logger.info("eval_query_done", query_id=item["id"], result=result)

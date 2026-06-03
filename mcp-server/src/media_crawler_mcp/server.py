@@ -13,7 +13,9 @@ Transport:
 
 from __future__ import annotations
 
+import logging
 import os
+import sys
 
 import structlog
 from fastmcp import FastMCP
@@ -22,6 +24,19 @@ from media_crawler_mcp.tools.bilibili import register_bilibili_tools
 from media_crawler_mcp.tools.tieba import register_tieba_tools
 from media_crawler_mcp.tools.xhs import register_xhs_tools
 from media_crawler_mcp.tools.zhihu import register_zhihu_tools
+
+def _configure_stdio_logging() -> None:
+    """MCP stdio transport requires stdout to be JSON-RPC only; log to stderr."""
+    structlog.configure(
+        processors=[
+            structlog.processors.add_log_level,
+            structlog.processors.TimeStamper(fmt="iso"),
+            structlog.dev.ConsoleRenderer(),
+        ],
+        logger_factory=structlog.PrintLoggerFactory(file=sys.stderr),
+    )
+    logging.basicConfig(level=logging.WARNING, stream=sys.stderr)
+
 
 logger = structlog.get_logger(__name__)
 
@@ -61,13 +76,14 @@ async def health_check() -> dict:
 
 def main() -> None:
     transport = os.getenv("MCP_TRANSPORT", "stdio")
-    logger.info("mcp_server_starting", transport=transport)
 
     if transport == "sse":
+        logger.info("mcp_server_starting", transport=transport)
         port = int(os.getenv("MCP_SSE_PORT", "8001"))
         mcp.run(transport="sse", host="0.0.0.0", port=port)
     else:
-        mcp.run(transport="stdio")
+        _configure_stdio_logging()
+        mcp.run(transport="stdio", show_banner=False, log_level="error")
 
 
 if __name__ == "__main__":

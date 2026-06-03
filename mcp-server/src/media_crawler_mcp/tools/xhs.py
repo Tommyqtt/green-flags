@@ -37,6 +37,33 @@ def register_xhs_tools(mcp: FastMCP) -> None:
         return posts
 
     @mcp.tool()
+    async def search_xhs_batch(
+        keywords: list[str],
+        limit: int = 20,
+        sort: Literal["general", "latest", "hot"] = "general",
+    ) -> list[dict]:
+        """Search Xiaohongshu for multiple keywords in one browser session.
+
+        Args:
+            keywords: Chinese search terms (deduped; capped by MEDIACRAWLER_MAX_KEYWORDS_PER_RUN)
+            limit: Maximum posts per keyword (1–50)
+            sort: Ranking mode — general (default), latest, or hot
+
+        Returns:
+            Combined list of post objects from all keywords.
+        """
+        limit = min(max(1, limit), 50)
+        adapter = get_adapter()
+        posts = await adapter.search_batch(
+            "xhs",
+            keywords,
+            limit_per_keyword=limit,
+            sort=sort,
+        )
+        logger.info("search_xhs_batch_done", keywords=keywords, count=len(posts))
+        return posts
+
+    @mcp.tool()
     async def get_xhs_post_detail(post_id: str) -> dict | None:
         """Fetch full content of a Xiaohongshu post by ID.
 

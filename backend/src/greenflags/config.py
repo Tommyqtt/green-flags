@@ -2,9 +2,13 @@
 
 from enum import StrEnum
 from functools import lru_cache
+from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# backend/src/greenflags/config.py → repo root
+_REPO_ROOT = Path(__file__).resolve().parents[3]
 
 
 class AppEnv(StrEnum):
@@ -56,11 +60,13 @@ class Settings(BaseSettings):
     mcp_server_url: str = "http://localhost:8001"  # used when mcp_transport=sse
 
     # ── MediaCrawler cookies (populated via docs/mediacrawler-setup.md) ───────
-    mediacrawler_headless: bool = True
+    mediacrawler_headless: bool = False
     mediacrawler_user_data_dir: str = "./data/playwright"
     mediacrawler_xhs_cookie: str = ""
     mediacrawler_zhihu_cookie: str = ""
     mediacrawler_tieba_cookie: str = ""
+    # 0 = batch all planner keywords in one browser run; 1 = debug with a single keyword
+    mediacrawler_max_keywords_per_run: int = 0
 
     # ── Agent behaviour ───────────────────────────────────────────────────────
     max_iterations: int = 2
@@ -71,6 +77,20 @@ class Settings(BaseSettings):
     global_rate_limit_rpm: int = 20
     per_platform_delay_seconds: float = 3.0
     max_concurrent_mcp_calls: int = 4
+
+    @field_validator("mcp_server_path", mode="after")
+    @classmethod
+    def resolve_mcp_server_path(cls, value: str) -> str:
+        """Resolve MCP cwd from repo root so it works regardless of shell cwd."""
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            path = (_REPO_ROOT / path).resolve()
+        if path.is_dir():
+            return str(path)
+        fallback = _REPO_ROOT / "mcp-server"
+        if fallback.is_dir():
+            return str(fallback.resolve())
+        return str(path)
 
     @property
     def is_demo_mode(self) -> bool:

@@ -15,8 +15,9 @@ from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
-from greenflags.agents.graph import build_graph
+from greenflags.agents.graph import build_graph, graph_invoke_config
 from greenflags.schemas import TraceEventType
+from greenflags.tools.mcp_client import close_mcp_client
 
 logger = structlog.get_logger(__name__)
 router = APIRouter()
@@ -60,9 +61,11 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
         "trace_events": [],
     }
 
+    config = graph_invoke_config(session_id)
+
     try:
         # Stream events from LangGraph
-        async for event in graph.astream_events(initial_state, version="v2"):
+        async for event in graph.astream_events(initial_state, config, version="v2"):
             kind = event["event"]
 
             if kind == "on_chain_start":
@@ -87,7 +90,7 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
                     yield _sse(TraceEventType.TOKEN.value, {"text": str(chunk)})
 
         # Emit final report
-        final_state = await graph.ainvoke(initial_state)
+        final_state = await graph.ainvoke(initial_state, config)
         if final_state.get("report"):
             report = final_state["report"]
             yield _sse(
@@ -98,6 +101,8 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
     except Exception as exc:
         logger.error("chat_stream_error", error=str(exc), session_id=session_id)
         yield _sse(TraceEventType.ERROR.value, {"message": str(exc)})
+    finally:
+        await close_mcp_client()
 
     yield "data: [DONE]\n\n"
 
