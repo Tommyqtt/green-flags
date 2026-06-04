@@ -123,7 +123,7 @@ cd third_party/MediaCrawler
 python main.py --platform xhs --lt cookie --type search --keywords "日本签证避雷" --start 1
 
 # Expected: posts saved under third_party/MediaCrawler/data/xhs/jsonl/
-# (default SAVE_DATA_OPTION=jsonl — not CSV, and not Green Flags/data/ at repo root)
+# (default SAVE_DATA_OPTION=jsonl — not CSV, and not green-flags/data/ at repo root)
 ```
 
 If you see posts being fetched, your setup is working.

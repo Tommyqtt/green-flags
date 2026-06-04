@@ -87,6 +87,23 @@ git clone --recurse-submodules https://github.com/your-username/green-flags.git
 cd green-flags
 ```
 
+If you still have an older checkout named `Green Flags` (with a space), rename it so tools and paths stay predictable:
+
+```bash
+mv "~/Desktop/Green Flags" ~/Desktop/green-flags
+```
+
+Then reopen the `green-flags` folder in your editor.
+
+If `uv run` warns that `VIRTUAL_ENV` points at `.../Green Flags/.venv`, your shell still has the old venv active. Fix the current terminal:
+
+```bash
+deactivate 2>/dev/null || true
+unset VIRTUAL_ENV
+cd ~/Desktop/green-flags
+source .venv/bin/activate   # optional; uv run works without this
+```
+
 ### 2. Configure
 
 ```bash

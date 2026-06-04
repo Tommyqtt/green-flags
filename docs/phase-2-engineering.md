@@ -49,7 +49,7 @@ Phase 1 proved that the end-to-end agent can produce a grounded report from real
 - You can run:
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags"
+cd ~/Desktop/green-flags   # adjust to your clone path
 uv run python -m greenflags ask "我想避雷办理日本签证"
 ```
 
@@ -74,7 +74,7 @@ uv run python -m greenflags ask "我想避雷办理日本签证"
 Start by listing what exists after Phase 1:
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags"
+cd ~/Desktop/green-flags   # adjust to your clone path
 
 uv run python - <<'PY'
 import asyncio
@@ -186,7 +186,7 @@ mcp-server/tests/test_adapter.py
 Do not guess method names. Inspect the source:
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags"
+cd ~/Desktop/green-flags   # adjust to your clone path
 rg "get_note|comment|batch_get" third_party/MediaCrawler/media_platform/xhs -n
 ```
 
@@ -238,7 +238,7 @@ uv run pytest mcp-server/tests/test_adapter.py -q
 **Manual check:**
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags"
+cd ~/Desktop/green-flags   # adjust to your clone path
 uv run python - <<'PY'
 import asyncio
 from media_crawler_mcp.adapters.mediacrawler_adapter import get_adapter
@@ -505,7 +505,7 @@ Phase 2 exit requires proving this is a reusable MCP server, not just an interna
 ### 9a — Stdio smoke test
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags"
+cd ~/Desktop/green-flags   # adjust to your clone path
 MCP_TRANSPORT=stdio uv run media-crawler-mcp
 ```
 
@@ -535,7 +535,7 @@ Configure the MCP server as a local command:
     "media-crawler-mcp": {
       "command": "uv",
       "args": ["run", "media-crawler-mcp"],
-      "cwd": "/Users/tt/Desktop/Green Flags",
+      "cwd": "${workspaceFolder}",
       "env": {
         "MCP_TRANSPORT": "stdio",
         "MEDIACRAWLER_HEADLESS": "false",

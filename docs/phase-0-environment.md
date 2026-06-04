@@ -93,10 +93,10 @@ brew install curl
 
 ## Step 2 — Project Layout (Read Once)
 
-Open the repo root (`Green Flags/`) and skim these paths:
+Open the repo root (`green-flags/`) and skim these paths:
 
 ```
-Green Flags/
+green-flags/
 ├── .env.example          ← copy to .env (secrets)
 ├── docker-compose.yml    ← Redis, Qdrant (+ full stack later)
 ├── pyproject.toml        ← workspace root (ruff, pytest, mypy)
@@ -118,7 +118,7 @@ Green Flags/
 From the repo root:
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags"   # adjust if your path differs
+cd ~/Desktop/green-flags   # adjust to your clone path   # adjust if your path differs
 cp .env.example .env
 ```
 
@@ -270,7 +270,7 @@ import asyncio
 import os
 from dotenv import load_dotenv
 
-load_dotenv("/Users/tt/Desktop/Green Flags/.env")  # adjust path
+load_dotenv(Path("~/Desktop/green-flags/.env").expanduser())  # adjust path
 
 from greenflags.llm.factory import get_llm
 
@@ -284,7 +284,7 @@ async def main():
 asyncio.run(main())
 EOF
 
-cd "/Users/tt/Desktop/Green Flags/backend"
+cd ~/Desktop/green-flags/backend
 uv run python /tmp/gf_smoke_test.py
 rm /tmp/gf_smoke_test.py
 ```
@@ -453,7 +453,7 @@ Stop the conflicting process or change ports in `docker-compose.yml` (and update
 
 ```bash
 # Repo root
-cd "/Users/tt/Desktop/Green Flags"
+cd ~/Desktop/green-flags   # adjust to your clone path
 
 # Infra
 docker compose up -d redis qdrant

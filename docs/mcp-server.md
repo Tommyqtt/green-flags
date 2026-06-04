@@ -53,6 +53,10 @@ These are read by the adapter (`mediacrawler_adapter.py`) and/or the MCP client 
 | `PER_PLATFORM_DELAY_SECONDS` | `3` | Sleep after each locked adapter call (rate limit) |
 | `MEDIACRAWLER_HEADLESS` | `false` | Browser headless; forced `false` when login type is QR |
 | `MEDIACRAWLER_MAX_KEYWORDS_PER_RUN` | `0` | `0` = batch all keywords; `1` = debug single keyword |
+| `MEDIACRAWLER_MAX_POSTS_PER_KEYWORD` | `0` | `0` = use caller/planner limit; positive values cap each keyword crawl/readback |
+| `MEDIACRAWLER_COMMENTS_DURING_SEARCH` | `false` | If true, XHS fetches comments during keyword search; slower but avoids later detail sessions |
+| `MEDIACRAWLER_FETCH_COMMENTS_TOP_N` | `0` | Backend comment fan-out after search; `0` skips it for smoke runs |
+| `MEDIACRAWLER_MAX_COMMENTS_PER_NOTE` | `20` | Comment limit when comment fetching is enabled |
 | `MEDIACRAWLER_XHS_COOKIE` | empty | If set → cookie login; else QR login on first run |
 | `MEDIACRAWLER_ZHIHU_COOKIE` | empty | Phase 2 — Zhihu auth |
 | `MEDIACRAWLER_TIEBA_COOKIE` | empty | Phase 2 — Tieba auth |
@@ -508,7 +512,7 @@ You have finished the contract when you can answer without opening source:
 **Quick audit command:**
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags"
+cd ~/Desktop/green-flags   # adjust to your clone path
 rg "platform_not_yet_implemented|TODO \\(Phase 2\\)|return \\[\\]|return None" mcp-server/src/media_crawler_mcp/adapters/mediacrawler_adapter.py
 ```
 

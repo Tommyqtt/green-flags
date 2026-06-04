@@ -9,7 +9,7 @@
 ## Learned Workspace Facts
 
 - Project is Green Flags (绿旗助手): multi-agent Chinese UGC pitfall research using LangGraph, MCP, and MediaCrawler.
-- Monorepo at `/Users/tt/Desktop/Green Flags` with `backend` (`greenflags`), `mcp-server` (`media_crawler_mcp`), and `frontend` (Streamlit).
+- Monorepo directory name `green-flags` (no spaces in path); `backend` (`greenflags`), `mcp-server` (`media_crawler_mcp`), and `frontend` (Streamlit).
 - Spec in `AvoidPit-Agent-SPEC.md`; original codename was `avoidpit-agent`.
 - Python 3.11+ via `uv`; run with `uv run python -m greenflags ask "..."` or `uv run python -m greenflags serve`.
 - Phase 1 MVP graph: `planner → searcher → [passthrough filter] → synthesizer → [stub reflector]`.

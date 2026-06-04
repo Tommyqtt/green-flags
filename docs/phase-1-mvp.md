@@ -49,7 +49,7 @@ You will make two small code changes to enable this simplified path before wirin
 From the repo root:
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags"
+cd ~/Desktop/green-flags   # adjust to your clone path
 git submodule add https://github.com/NanmiCoder/MediaCrawler third_party/MediaCrawler
 git submodule update --init --recursive
 ```
@@ -70,14 +70,14 @@ ls third_party/MediaCrawler
 MediaCrawler has its own `requirements.txt` separate from the uv workspace. Install into the **same venv** the workspace uses:
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags"
+cd ~/Desktop/green-flags   # adjust to your clone path
 # Install the full MediaCrawler stack into the uv workspace venv (same Python as `uv run`)
 ./scripts/install_mediacrawler_deps.sh
 
 cd third_party/MediaCrawler
 
 # Install Playwright Chromium for the same venv as `uv run`
-cd "/Users/tt/Desktop/Green Flags"
+cd ~/Desktop/green-flags   # adjust to your clone path
 uv run playwright install chromium
 ```
 
@@ -98,7 +98,7 @@ This is the most important step in Phase 1. No code to write — only browser in
 ### 3a — QR Code Login
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags/third_party/MediaCrawler"
+cd ~/Desktop/green-flags/third_party/MediaCrawler
 
 uv run python main.py --platform xhs --lt qrcode --type search --keywords "test"
 ```
@@ -129,7 +129,7 @@ head -1 data/xhs/jsonl/search_contents_*.jsonl
 ```
 
 You should see real post JSON (`note_id`, `title`, `desc`, `liked_count`, etc.).  
-**Not** `Green Flags/data/` at the project root — that folder is for Green Flags app SQLite/cache later.
+**Not** `green-flags/data/` at the project root — that folder is for Green Flags app SQLite/cache later.
 
 **If QR login fails:** see `docs/mediacrawler-setup.md` for cookie-based login as fallback.
 
@@ -148,7 +148,7 @@ CDP_CONNECT_EXISTING = False  # MediaCrawler launches Chrome for you
 Playwright’s bundled Chromium is not installed for the Python you use to run MediaCrawler. Install with the **same** interpreter as `main.py`:
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags"
+cd ~/Desktop/green-flags   # adjust to your clone path
 uv run playwright install chromium
 ```
 
@@ -157,7 +157,7 @@ uv run playwright install chromium
 **Retry after both fixes:**
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags/third_party/MediaCrawler"
+cd ~/Desktop/green-flags/third_party/MediaCrawler
 uv run python main.py --platform xhs --lt qrcode --type search --keywords "test"
 ```
 
@@ -195,7 +195,7 @@ Key things to find and note down:
 **Exercise:** Write a short script that runs one XHS search via `CrawlerFactory` (see `third_party/MediaCrawler/tmp/mc_test.py` for a template). Results land in `data/xhs/jsonl/` — MediaCrawler does not return posts in memory.
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags/third_party/MediaCrawler"
+cd ~/Desktop/green-flags/third_party/MediaCrawler
 uv run python tmp/mc_test.py
 # Then: head -1 data/xhs/jsonl/search_contents_*.jsonl
 ```
@@ -232,7 +232,7 @@ So you only need to return a `list[dict]` of raw post dicts. `_sanitize_post` no
 ### Test the adapter directly
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags"
+cd ~/Desktop/green-flags   # adjust to your clone path
 uv run python -c "
 import asyncio
 from media_crawler_mcp.adapters.mediacrawler_adapter import get_adapter
@@ -265,7 +265,7 @@ If you get `Got 0 posts`, check logs (do not trust the count alone):
 Before the agent uses it, verify the MCP server can be started and responds to tool calls.
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags/mcp-server"
+cd ~/Desktop/green-flags/mcp-server
 uv run python -c "
 import asyncio
 from media_crawler_mcp.server import mcp
@@ -283,7 +283,7 @@ You should see: `search_xhs`, `get_xhs_post_detail`, `search_zhihu`, `search_tie
 Then test a real tool call via the MCP client (uses `.env` at repo root — `MCP_SERVER_PATH=./mcp-server`):
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags"
+cd ~/Desktop/green-flags   # adjust to your clone path
 uv run python -c "
 import asyncio
 from greenflags.tools.mcp_client import get_mcp_client
@@ -382,7 +382,7 @@ Then update the `RawCorpus` constructor:
 After this fix, re-run the unit tests:
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags/backend"
+cd ~/Desktop/green-flags/backend
 uv run pytest tests/unit -v
 ```
 
@@ -445,7 +445,7 @@ Do this **before** running the full graph. Each test is a script you write and r
 ### 8a — Planner alone
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags/backend"
+cd ~/Desktop/green-flags/backend
 uv run python -c "
 import asyncio
 from greenflags.agents.planner import planner_node
@@ -475,7 +475,7 @@ Expected: 3–5 keyword groups with colloquial Chinese terms (避雷, 踩坑, et
 ### 8b — Searcher alone (needs adapter wired from Step 5 + Step 6.5 for typed `Post` models)
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags/backend"
+cd ~/Desktop/green-flags/backend
 uv run python -c "
 import asyncio
 from greenflags.agents.planner import planner_node
@@ -519,7 +519,7 @@ Once you have posts, feed them to the Synthesizer directly in a test script. Con
 ## Step 9 — Run the Full CLI
 
 ```bash
-cd "/Users/tt/Desktop/Green Flags/backend"
+cd ~/Desktop/green-flags/backend
 uv run python -m greenflags ask "我想避雷办理日本签证"
 ```
 
