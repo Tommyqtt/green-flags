@@ -63,6 +63,11 @@ class MCPClient:
                 "FASTMCP_LOG_ENABLED": "false",
                 "TERM": os.environ.get("TERM") or "xterm-256color",
                 "MEDIACRAWLER_MAX_KEYWORDS_PER_RUN": str(settings.mediacrawler_max_keywords_per_run),
+                "MEDIACRAWLER_MAX_POSTS_PER_KEYWORD": str(settings.mediacrawler_max_posts_per_keyword),
+                "MEDIACRAWLER_COMMENTS_DURING_SEARCH": (
+                    "true" if settings.mediacrawler_comments_during_search else "false"
+                ),
+                "MEDIACRAWLER_MAX_COMMENTS_PER_NOTE": str(settings.mediacrawler_max_comments_per_note),
                 "MEDIACRAWLER_HEADLESS": "true" if settings.mediacrawler_headless else "false",
                 "MEDIACRAWLER_XHS_COOKIE": settings.mediacrawler_xhs_cookie,
                 "MEDIACRAWLER_ZHIHU_COOKIE": settings.mediacrawler_zhihu_cookie,

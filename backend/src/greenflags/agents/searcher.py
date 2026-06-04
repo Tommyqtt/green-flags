@@ -37,6 +37,7 @@ from greenflags.tools.relevance import (
 logger = structlog.get_logger(__name__)
 settings = get_settings()
 
+
 _SEMAPHORE = asyncio.Semaphore(settings.max_concurrent_mcp_calls)
 # Phase 2: XHS + Zhihu + Tieba are wired; Bilibili remains a stub.
 _MCP_SEARCH_PLATFORMS = frozenset({Platform.XHS, Platform.ZHIHU, Platform.TIEBA})
@@ -134,10 +135,15 @@ async def _fetch_comments_for_posts(
     platform: Platform,
     posts: list[Post],
     *,
-    top_n: int = 5,
-    comment_limit: int = 50,
+    top_n: int | None = None,
+    comment_limit: int | None = None,
 ) -> list[Comment]:
     comments: list[Comment] = []
+    top_n = settings.mediacrawler_fetch_comments_top_n if top_n is None else top_n
+    comment_limit = settings.mediacrawler_max_comments_per_note if comment_limit is None else comment_limit
+    if top_n <= 0 or comment_limit <= 0:
+        return comments
+
     top_posts = sorted(posts, key=lambda p: p.comment_count or 0, reverse=True)[:top_n]
     for post in top_posts:
         async with _SEMAPHORE:
@@ -336,6 +342,7 @@ async def searcher_node(state: GraphState) -> GraphState:
                             plan,
                         )
                     )
+
 
         results = await asyncio.gather(*tasks, return_exceptions=True)
     finally:

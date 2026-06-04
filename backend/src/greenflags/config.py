@@ -67,6 +67,13 @@ class Settings(BaseSettings):
     mediacrawler_tieba_cookie: str = ""
     # 0 = batch all planner keywords in one browser run; 1 = debug with a single keyword
     mediacrawler_max_keywords_per_run: int = 0
+    # 0 = trust the planner; positive values cap each keyword's crawl/readback budget
+    mediacrawler_max_posts_per_keyword: int = 0
+    # Keep search fast by default; enable only for deeper single-platform crawls.
+    mediacrawler_comments_during_search: bool = False
+    mediacrawler_max_comments_per_note: int = 20
+    # 0 = skip backend get_comments fan-out after search
+    mediacrawler_fetch_comments_top_n: int = 0
 
     # ── Agent behaviour ───────────────────────────────────────────────────────
     max_iterations: int = 2
