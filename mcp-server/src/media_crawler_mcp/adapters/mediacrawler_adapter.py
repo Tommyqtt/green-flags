@@ -25,6 +25,7 @@ import structlog
 
 logger = structlog.get_logger(__name__)
 
+
 # MediaCrawler lives in third_party/ relative to repo root
 # mediacrawler_adapter.py → adapters → media_crawler_mcp → src → mcp-server → repo root
 _REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -46,11 +47,11 @@ def _env_flag(name: str, *, default: str = "true") -> bool:
 
 def _comments_during_search_enabled() -> bool:
     """Fetch comments in the same browser session as keyword search (avoids a second Chrome)."""
-    return _env_flag("MEDIACRAWLER_COMMENTS_DURING_SEARCH", default="true")
+    return _env_flag("MEDIACRAWLER_COMMENTS_DURING_SEARCH", default="false")
 
 
 def _max_comments_per_note() -> int:
-    return max(1, int(os.getenv("MEDIACRAWLER_MAX_COMMENTS_PER_NOTE", "50")))
+    return max(1, int(os.getenv("MEDIACRAWLER_MAX_COMMENTS_PER_NOTE", "20")))
 
 
 class _MediaCrawlerPayloadFilter(logging.Filter):
@@ -237,6 +238,26 @@ def _cap_keywords(keywords: list[str]) -> list[str]:
     return keywords
 
 
+def _cap_limit_per_keyword(limit_per_keyword: int) -> int:
+    """Limit posts read per keyword (0 = no cap beyond the caller's limit)."""
+    requested = max(1, int(limit_per_keyword))
+    max_posts = int(os.getenv("MEDIACRAWLER_MAX_POSTS_PER_KEYWORD", "0"))
+    if max_posts > 0:
+        return min(requested, max_posts)
+    return requested
+
+
+def _search_contents_jsonl_path(platform: str) -> Path:
+    return _MC_PATH / "data" / platform / "jsonl" / f"search_contents_{date.today().isoformat()}.jsonl"
+
+
+def _jsonl_line_count(path: Path) -> int:
+    if not path.exists():
+        return 0
+    with path.open(encoding="utf-8") as handle:
+        return sum(1 for _ in handle)
+
+
 def _configure_xhs(keywords: list[str] | str, limit_per_keyword: int, **kwargs: Any) -> None:
     """Set MediaCrawler config globals for an XHS keyword search."""
     import config as mc_config
@@ -252,7 +273,7 @@ def _configure_xhs(keywords: list[str] | str, limit_per_keyword: int, **kwargs: 
     mc_config.COOKIES = xhs_cookie
     mc_config.CRAWLER_TYPE = "search"
     mc_config.KEYWORDS = ",".join(keyword_list)
-    mc_config.CRAWLER_MAX_NOTES_COUNT = max(limit_per_keyword, 20)
+    mc_config.CRAWLER_MAX_NOTES_COUNT = _cap_limit_per_keyword(limit_per_keyword)
     fetch_comments = _comments_during_search_enabled()
     mc_config.ENABLE_GET_COMMENTS = fetch_comments
     if fetch_comments:
@@ -309,7 +330,11 @@ async def _run_xhs_crawler_unlocked(phase: str = "xhs crawl") -> None:
         os.chdir(original_cwd)
 
 
-def _read_xhs_jsonl(keywords: list[str] | str, limit_per_keyword: int) -> list[dict]:
+def _read_xhs_jsonl(
+    keywords: list[str] | str,
+    limit_per_keyword: int,
+    since_line: int | None = None,
+) -> list[dict]:
     """Load posts for one or more keywords from the latest search_contents jsonl file."""
     keyword_list = _normalize_keywords(keywords)
     if not keyword_list:
@@ -319,8 +344,10 @@ def _read_xhs_jsonl(keywords: list[str] | str, limit_per_keyword: int) -> list[d
     if not jsonl_dir.is_dir():
         return []
 
-    today_file = jsonl_dir / f"search_contents_{date.today().isoformat()}.jsonl"
+    today_file = _search_contents_jsonl_path("xhs")
     if not today_file.exists():
+        if since_line is not None:
+            return []
         candidates = sorted(
             jsonl_dir.glob("search_contents_*.jsonl"),
             key=lambda path: path.stat().st_mtime,
@@ -332,7 +359,9 @@ def _read_xhs_jsonl(keywords: list[str] | str, limit_per_keyword: int) -> list[d
     keyword_set = set(keyword_list)
     by_keyword: dict[str, list[dict]] = {keyword: [] for keyword in keyword_list}
     with today_file.open(encoding="utf-8") as handle:
-        for line in handle:
+        for line_number, line in enumerate(handle):
+            if since_line is not None and line_number < since_line:
+                continue
             line = line.strip()
             if not line:
                 continue
@@ -507,7 +536,7 @@ def _configure_zhihu(keywords: list[str] | str, limit_per_keyword: int) -> None:
     mc_config.COOKIES = zhihu_cookie
     mc_config.CRAWLER_TYPE = "search"
     mc_config.KEYWORDS = ",".join(keyword_list)
-    mc_config.CRAWLER_MAX_NOTES_COUNT = max(limit_per_keyword, 20)
+    mc_config.CRAWLER_MAX_NOTES_COUNT = _cap_limit_per_keyword(limit_per_keyword)
     mc_config.ENABLE_GET_COMMENTS = False  # comments are a separate step for Zhihu
     # Pitfall relevance gate drops most Zhihu search snippets (title rarely has 避雷).
     mc_config.ENABLE_RELEVANCE_GATE = False
@@ -546,7 +575,11 @@ async def _run_zhihu_crawler_unlocked(phase: str = "zhihu crawl") -> None:
         os.chdir(original_cwd)
 
 
-def _read_zhihu_jsonl(keywords: list[str] | str, limit_per_keyword: int) -> list[dict]:
+def _read_zhihu_jsonl(
+    keywords: list[str] | str,
+    limit_per_keyword: int,
+    since_line: int | None = None,
+) -> list[dict]:
     """Load posts for one or more keywords from the latest Zhihu search_contents jsonl."""
     keyword_list = _normalize_keywords(keywords)
     if not keyword_list:
@@ -556,8 +589,10 @@ def _read_zhihu_jsonl(keywords: list[str] | str, limit_per_keyword: int) -> list
     if not jsonl_dir.is_dir():
         return []
 
-    today_file = jsonl_dir / f"search_contents_{date.today().isoformat()}.jsonl"
+    today_file = _search_contents_jsonl_path("zhihu")
     if not today_file.exists():
+        if since_line is not None:
+            return []
         candidates = sorted(
             jsonl_dir.glob("search_contents_*.jsonl"),
             key=lambda p: p.stat().st_mtime,
@@ -569,7 +604,9 @@ def _read_zhihu_jsonl(keywords: list[str] | str, limit_per_keyword: int) -> list
     keyword_set = set(keyword_list)
     by_keyword: dict[str, list[dict]] = {kw: [] for kw in keyword_list}
     with today_file.open(encoding="utf-8") as handle:
-        for line in handle:
+        for line_number, line in enumerate(handle):
+            if since_line is not None and line_number < since_line:
+                continue
             line = line.strip()
             if not line:
                 continue
@@ -602,7 +639,7 @@ def _configure_tieba(keywords: list[str] | str, limit_per_keyword: int) -> None:
     mc_config.COOKIES = tieba_cookie
     mc_config.CRAWLER_TYPE = "search"
     mc_config.KEYWORDS = ",".join(keyword_list)
-    mc_config.CRAWLER_MAX_NOTES_COUNT = max(limit_per_keyword, 20)
+    mc_config.CRAWLER_MAX_NOTES_COUNT = _cap_limit_per_keyword(limit_per_keyword)
     mc_config.ENABLE_GET_COMMENTS = False
     mc_config.SAVE_DATA_OPTION = "jsonl"
     mc_config.ENABLE_CDP_MODE = True
@@ -639,7 +676,11 @@ async def _run_tieba_crawler_unlocked(phase: str = "tieba crawl") -> None:
         os.chdir(original_cwd)
 
 
-def _read_tieba_jsonl(keywords: list[str] | str, limit_per_keyword: int) -> list[dict]:
+def _read_tieba_jsonl(
+    keywords: list[str] | str,
+    limit_per_keyword: int,
+    since_line: int | None = None,
+) -> list[dict]:
     """Load posts for one or more keywords from the latest Tieba search_contents jsonl."""
     keyword_list = _normalize_keywords(keywords)
     if not keyword_list:
@@ -649,8 +690,10 @@ def _read_tieba_jsonl(keywords: list[str] | str, limit_per_keyword: int) -> list
     if not jsonl_dir.is_dir():
         return []
 
-    today_file = jsonl_dir / f"search_contents_{date.today().isoformat()}.jsonl"
+    today_file = _search_contents_jsonl_path("tieba")
     if not today_file.exists():
+        if since_line is not None:
+            return []
         candidates = sorted(
             jsonl_dir.glob("search_contents_*.jsonl"),
             key=lambda p: p.stat().st_mtime,
@@ -662,7 +705,9 @@ def _read_tieba_jsonl(keywords: list[str] | str, limit_per_keyword: int) -> list
     keyword_set = set(keyword_list)
     by_keyword: dict[str, list[dict]] = {kw: [] for kw in keyword_list}
     with today_file.open(encoding="utf-8") as handle:
-        for line in handle:
+        for line_number, line in enumerate(handle):
+            if since_line is not None and line_number < since_line:
+                continue
             line = line.strip()
             if not line:
                 continue
@@ -701,11 +746,12 @@ async def _ensure_xhs_comments_cached(post_ids: list[str], limit_per_post: int) 
         post_ids=[pid for pid, _ in note_specs],
         count=len(note_specs),
     )
-    _configure_xhs_detail_batch(note_specs, max_comments=limit_per_post)
-    phase = f"comments for {len(note_specs)} note(s)"
-    await _run_xhs_crawler(phase)
-
-    still_missing = [pid for pid in missing if not _read_xhs_comments_jsonl(pid, 1)]
+    async with _crawler_browser_lock:
+        _configure_xhs_detail_batch(note_specs, max_comments=limit_per_post)
+        import config as mc_config
+        phase = f"comments for {len(note_specs)} note(s)"
+        await _run_xhs_crawler_unlocked(phase)
+        still_missing = [pid for pid in missing if not _read_xhs_comments_jsonl(pid, 1)]
     return still_missing
 
 
@@ -821,24 +867,28 @@ class MediaCrawlerAdapter:
         keyword_list = _cap_keywords(_normalize_keywords(keywords))
         if not keyword_list:
             return []
+        limit_per_keyword = _cap_limit_per_keyword(limit_per_keyword)
+
 
         if platform == "xhs":
             logger.info("mediacrawler_xhs_search_start", keywords=keyword_list, limit_per_keyword=limit_per_keyword)
-            _configure_xhs(keyword_list, limit_per_keyword, **kwargs)
-            await _run_xhs_crawler(phase=f"search ({', '.join(keyword_list)})")
-            posts = _read_xhs_jsonl(keyword_list, limit_per_keyword)
+            async with _crawler_browser_lock:
+                _configure_xhs(keyword_list, limit_per_keyword, **kwargs)
+                before_line = _jsonl_line_count(_search_contents_jsonl_path("xhs"))
+                import config as mc_config
+                await _run_xhs_crawler_unlocked(phase=f"search ({', '.join(keyword_list)})")
+                posts = _read_xhs_jsonl(keyword_list, limit_per_keyword, since_line=before_line)
             logger.info("mediacrawler_xhs_search_done", keywords=keyword_list, count=len(posts))
-            import config as mc_config
-            if posts and mc_config.ENABLE_GET_COMMENTS:
-                post_ids = [str(p.get("note_id", "")) for p in posts if p.get("note_id")]
-                await _ensure_xhs_comments_cached(post_ids, _max_comments_per_note())
             return posts
 
         if platform == "zhihu":
             logger.info("mediacrawler_zhihu_search_start", keywords=keyword_list, limit_per_keyword=limit_per_keyword)
-            _configure_zhihu(keyword_list, limit_per_keyword)
-            await _run_zhihu_crawler(phase=f"zhihu search ({', '.join(keyword_list)})")
-            posts = _read_zhihu_jsonl(keyword_list, limit_per_keyword)
+            async with _crawler_browser_lock:
+                _configure_zhihu(keyword_list, limit_per_keyword)
+                before_line = _jsonl_line_count(_search_contents_jsonl_path("zhihu"))
+                import config as mc_config
+                await _run_zhihu_crawler_unlocked(phase=f"zhihu search ({', '.join(keyword_list)})")
+                posts = _read_zhihu_jsonl(keyword_list, limit_per_keyword, since_line=before_line)
             if not posts:
                 logger.warning(
                     "mediacrawler_zhihu_search_empty",
@@ -850,9 +900,11 @@ class MediaCrawlerAdapter:
 
         if platform == "tieba":
             logger.info("mediacrawler_tieba_search_start", keywords=keyword_list, limit_per_keyword=limit_per_keyword)
-            _configure_tieba(keyword_list, limit_per_keyword)
-            await _run_tieba_crawler(phase=f"tieba search ({', '.join(keyword_list)})")
-            posts = _read_tieba_jsonl(keyword_list, limit_per_keyword)
+            async with _crawler_browser_lock:
+                _configure_tieba(keyword_list, limit_per_keyword)
+                before_line = _jsonl_line_count(_search_contents_jsonl_path("tieba"))
+                await _run_tieba_crawler_unlocked(phase=f"tieba search ({', '.join(keyword_list)})")
+                posts = _read_tieba_jsonl(keyword_list, limit_per_keyword, since_line=before_line)
             logger.info("mediacrawler_tieba_search_done", keywords=keyword_list, count=len(posts))
             return posts
 

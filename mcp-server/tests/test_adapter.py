@@ -73,12 +73,12 @@ async def test_adapter_search_xhs_wired(monkeypatch):
 
     adapter = get_adapter()
     monkeypatch.setattr(
-        "media_crawler_mcp.adapters.mediacrawler_adapter._run_xhs_crawler",
+        "media_crawler_mcp.adapters.mediacrawler_adapter._run_xhs_crawler_unlocked",
         fake_run,
     )
     monkeypatch.setattr(
         "media_crawler_mcp.adapters.mediacrawler_adapter._read_xhs_jsonl",
-        lambda keywords, limit: raw_posts[:limit],
+        lambda keywords, limit, **_kwargs: raw_posts[:limit],
     )
     async def fake_ensure(_post_ids, _limit):
         return []
@@ -128,12 +128,12 @@ async def test_adapter_search_xhs_batch_wired(monkeypatch):
 
     adapter = get_adapter()
     monkeypatch.setattr(
-        "media_crawler_mcp.adapters.mediacrawler_adapter._run_xhs_crawler",
+        "media_crawler_mcp.adapters.mediacrawler_adapter._run_xhs_crawler_unlocked",
         fake_run,
     )
     monkeypatch.setattr(
         "media_crawler_mcp.adapters.mediacrawler_adapter._read_xhs_jsonl",
-        lambda keywords, limit: raw_posts[: limit * len(keywords)],
+        lambda keywords, limit, **_kwargs: raw_posts[: limit * len(keywords)],
     )
     async def fake_ensure(_post_ids, _limit):
         return []
@@ -212,12 +212,12 @@ async def test_adapter_search_tieba_wired(monkeypatch):
 
     adapter = get_adapter()
     monkeypatch.setattr(
-        "media_crawler_mcp.adapters.mediacrawler_adapter._run_tieba_crawler",
+        "media_crawler_mcp.adapters.mediacrawler_adapter._run_tieba_crawler_unlocked",
         fake_run,
     )
     monkeypatch.setattr(
         "media_crawler_mcp.adapters.mediacrawler_adapter._read_tieba_jsonl",
-        lambda keywords, limit: raw_posts[:limit],
+        lambda keywords, limit, **_kwargs: raw_posts[:limit],
     )
     monkeypatch.setattr("media_crawler_mcp.adapters.mediacrawler_adapter._RATE_LIMIT_DELAY", 0)
 
@@ -273,12 +273,12 @@ async def test_adapter_search_zhihu_wired(monkeypatch):
 
     adapter = get_adapter()
     monkeypatch.setattr(
-        "media_crawler_mcp.adapters.mediacrawler_adapter._run_zhihu_crawler",
+        "media_crawler_mcp.adapters.mediacrawler_adapter._run_zhihu_crawler_unlocked",
         fake_run,
     )
     monkeypatch.setattr(
         "media_crawler_mcp.adapters.mediacrawler_adapter._read_zhihu_jsonl",
-        lambda keywords, limit: raw_posts[:limit],
+        lambda keywords, limit, **_kwargs: raw_posts[:limit],
     )
     monkeypatch.setattr("media_crawler_mcp.adapters.mediacrawler_adapter._RATE_LIMIT_DELAY", 0)
 
