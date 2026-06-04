@@ -61,8 +61,12 @@ class MCPClient:
                 "MCP_TRANSPORT": "stdio",
                 "FASTMCP_SHOW_SERVER_BANNER": "false",
                 "FASTMCP_LOG_ENABLED": "false",
+                "TERM": os.environ.get("TERM") or "xterm-256color",
                 "MEDIACRAWLER_MAX_KEYWORDS_PER_RUN": str(settings.mediacrawler_max_keywords_per_run),
                 "MEDIACRAWLER_HEADLESS": "true" if settings.mediacrawler_headless else "false",
+                "MEDIACRAWLER_XHS_COOKIE": settings.mediacrawler_xhs_cookie,
+                "MEDIACRAWLER_ZHIHU_COOKIE": settings.mediacrawler_zhihu_cookie,
+                "MEDIACRAWLER_TIEBA_COOKIE": settings.mediacrawler_tieba_cookie,
             },
         )
         self._transport_cm = stdio_client(params)

@@ -38,8 +38,10 @@ logger = structlog.get_logger(__name__)
 settings = get_settings()
 
 _SEMAPHORE = asyncio.Semaphore(settings.max_concurrent_mcp_calls)
-# Phase 1: only XHS is wired in the MediaCrawler adapter; skip others to avoid stub delays.
-_MCP_SEARCH_PLATFORMS = frozenset({Platform.XHS})
+# Phase 2: XHS + Zhihu + Tieba are wired; Bilibili remains a stub.
+_MCP_SEARCH_PLATFORMS = frozenset({Platform.XHS, Platform.ZHIHU, Platform.TIEBA})
+# These platforms are Playwright-backed — batch all keywords into one browser session.
+_BROWSER_BATCH_PLATFORMS = frozenset({Platform.XHS, Platform.ZHIHU, Platform.TIEBA})
 
 
 def _parse_upvotes(value: object) -> int | None:
@@ -197,6 +199,45 @@ async def _search_platform_xhs_batch(
     return posts, comments
 
 
+async def _search_platform_batch(
+    mcp_client,
+    platform: Platform,
+    keywords: list[str],
+    limit: int,
+    plan,
+) -> tuple[list[Post], list[Comment]]:
+    """Run all keywords for a browser-backed platform in one session."""
+    keywords = _cap_plan_keywords(keywords)
+    if not keywords:
+        return [], []
+
+    posts: list[Post] = []
+    async with _SEMAPHORE:
+        try:
+            tool_name = f"search_{platform.value}_batch"
+            raw_posts = await mcp_client.call_tool(
+                tool_name,
+                {"keywords": keywords, "limit_per_keyword": limit},
+            )
+            for raw in raw_posts:
+                post = _to_post(raw, platform)
+                if post and post.post_id:
+                    posts.append(post)
+            await asyncio.sleep(settings.per_platform_delay_seconds)
+        except Exception as exc:
+            logger.warning(
+                "searcher_platform_batch_failed",
+                platform=platform.value,
+                keywords=keywords,
+                error=str(exc),
+            )
+            return [], []
+
+    posts = dedupe_posts(posts)
+    comments = await _fetch_comments_for_posts(mcp_client, platform, posts)
+    return posts, comments
+
+
 async def _search_platform_angle(
     mcp_client,
     platform: Platform,
@@ -204,19 +245,15 @@ async def _search_platform_angle(
     limit: int,
     plan,
 ) -> tuple[list[Post], list[Comment]]:
-    """Run one (platform × keyword_group) search for non-browser platforms."""
+    """Run one (platform × keyword_group) search for lightweight (non-browser) platforms."""
     posts: list[Post] = []
     comments: list[Comment] = []
-    sort = _search_sort(platform, plan)
 
     for keyword in keywords:
         async with _SEMAPHORE:
             try:
                 tool_name = f"search_{platform.value}"
-                tool_args: dict = {"keyword": keyword, "limit": limit}
-                if platform == Platform.XHS:
-                    tool_args["sort"] = sort
-                raw_posts = await mcp_client.call_tool(tool_name, tool_args)
+                raw_posts = await mcp_client.call_tool(tool_name, {"keyword": keyword, "limit": limit})
 
                 batch_posts: list[Post] = []
                 for raw in raw_posts:
@@ -240,7 +277,7 @@ async def _search_platform_angle(
 
 
 async def searcher_node(state: GraphState) -> GraphState:
-    """Execute platform searches (XHS batched per session, others per keyword group)."""
+    """Execute platform searches (browser-backed platforms batched per session, others per keyword)."""
     plan = state["current_plan"]
     if plan is None:
         raise ValueError("searcher_node called without a current_plan")
@@ -267,6 +304,7 @@ async def searcher_node(state: GraphState) -> GraphState:
     try:
         for platform in active_platforms:
             if platform == Platform.XHS:
+                # XHS has its own batch tool with sort support
                 tasks.append(
                     _search_platform_xhs_batch(
                         mcp_client,
@@ -275,7 +313,19 @@ async def searcher_node(state: GraphState) -> GraphState:
                         plan,
                     )
                 )
+            elif platform in _BROWSER_BATCH_PLATFORMS:
+                # Other browser-backed platforms: one session for all keywords
+                tasks.append(
+                    _search_platform_batch(
+                        mcp_client,
+                        platform,
+                        plan_keywords,
+                        plan.expected_post_count_per_platform,
+                        plan,
+                    )
+                )
             else:
+                # Lightweight / API-backed platforms: per-keyword calls are fine
                 for kg in plan.keyword_groups:
                     tasks.append(
                         _search_platform_angle(

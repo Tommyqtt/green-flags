@@ -28,3 +28,29 @@ def register_tieba_tools(mcp: FastMCP) -> None:
         posts = await adapter.search("tieba", keyword, limit=limit)
         logger.info("search_tieba_done", keyword=keyword, count=len(posts))
         return posts
+
+    @mcp.tool()
+    async def search_tieba_batch(
+        keywords: list[str],
+        limit_per_keyword: int = 20,
+    ) -> list[dict]:
+        """Search Baidu Tieba for multiple keywords in a single browser session.
+
+        Prefer this over repeated search_tieba calls — it opens one browser
+        session for all keywords instead of one per keyword.
+
+        Args:
+            keywords: List of Chinese search terms (max 10)
+            limit_per_keyword: Max results per keyword (1–50)
+
+        Returns:
+            Combined list of Tieba posts from all keywords.
+        """
+        keywords = [k for k in keywords if k and k.strip()][:10]
+        if not keywords:
+            return []
+        limit_per_keyword = min(max(1, limit_per_keyword), 50)
+        adapter = get_adapter()
+        posts = await adapter.search_batch("tieba", keywords, limit_per_keyword=limit_per_keyword)
+        logger.info("search_tieba_batch_done", keywords=keywords, count=len(posts))
+        return posts

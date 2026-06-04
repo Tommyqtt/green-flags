@@ -49,3 +49,15 @@ async def set_cached_report(query: str, platforms: list[str], report: dict) -> N
     key = _cache_key(query, platforms)
     await r.setex(key, settings.cache_ttl_seconds, json.dumps(report, ensure_ascii=False))
     logger.debug("cache_set", key=key, ttl=settings.cache_ttl_seconds)
+
+
+async def close_redis() -> None:
+    """Close the shared pool before the event loop shuts down (avoids StreamWriter noise)."""
+    global _pool
+    if _pool is None:
+        return
+    try:
+        await _pool.aclose()
+    except (RuntimeError, OSError):
+        pass
+    _pool = None

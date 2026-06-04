@@ -35,3 +35,29 @@ def register_zhihu_tools(mcp: FastMCP) -> None:
         items = await adapter.search("zhihu", keyword, limit=limit, content_type=content_type)
         logger.info("search_zhihu_done", keyword=keyword, count=len(items))
         return items
+
+    @mcp.tool()
+    async def search_zhihu_batch(
+        keywords: list[str],
+        limit_per_keyword: int = 20,
+    ) -> list[dict]:
+        """Search Zhihu for multiple keywords in a single browser session.
+
+        Prefer this over repeated search_zhihu calls — it opens one browser
+        session for all keywords instead of one per keyword.
+
+        Args:
+            keywords: List of Chinese search terms (max 10)
+            limit_per_keyword: Max results per keyword (1–50)
+
+        Returns:
+            Combined list of Zhihu items from all keywords.
+        """
+        keywords = [k for k in keywords if k and k.strip()][:10]
+        if not keywords:
+            return []
+        limit_per_keyword = min(max(1, limit_per_keyword), 50)
+        adapter = get_adapter()
+        items = await adapter.search_batch("zhihu", keywords, limit_per_keyword=limit_per_keyword)
+        logger.info("search_zhihu_batch_done", keywords=keywords, count=len(items))
+        return items

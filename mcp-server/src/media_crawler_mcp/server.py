@@ -25,6 +25,7 @@ from media_crawler_mcp.tools.tieba import register_tieba_tools
 from media_crawler_mcp.tools.xhs import register_xhs_tools
 from media_crawler_mcp.tools.zhihu import register_zhihu_tools
 
+
 def _configure_stdio_logging() -> None:
     """MCP stdio transport requires stdout to be JSON-RPC only; log to stderr."""
     structlog.configure(
@@ -58,7 +59,14 @@ register_bilibili_tools(mcp)
 
 @mcp.tool()
 async def health_check() -> dict:
-    """Check which platforms are available and ready."""
+    """Check which platforms are available and ready.
+
+    Returns per-platform status:
+      ok          — wired in adapter + cookie or saved session present
+      unavailable — wired but no auth configured (needs login)
+      stub        — tool registered but crawler not yet implemented
+      error: ...  — unexpected exception
+    """
     from media_crawler_mcp.adapters.mediacrawler_adapter import get_adapter
 
     adapter = get_adapter()
@@ -66,12 +74,12 @@ async def health_check() -> dict:
 
     for platform in ["xhs", "zhihu", "tieba", "bilibili"]:
         try:
-            ok = await adapter.ping(platform)
-            statuses[platform] = "ok" if ok else "unavailable"
+            statuses[platform] = adapter.platform_status(platform)
         except Exception as exc:
             statuses[platform] = f"error: {exc}"
 
-    return {"status": "ok", "platforms": statuses}
+    overall = "ok" if any(s == "ok" for s in statuses.values()) else "degraded"
+    return {"status": overall, "platforms": statuses}
 
 
 def main() -> None:

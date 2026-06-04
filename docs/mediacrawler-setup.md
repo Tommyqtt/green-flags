@@ -91,17 +91,19 @@ After one successful QR login in **CDP mode** you should see `Login state result
 
 | Platform | Cookie domain | Key cookies to look for |
 |---|---|---|
-| Xiaohongshu | `.xiaohongshu.com` | `web_session`, `a1`, `webId` |
+| Xiaohongshu | `.xiaohongshu.com` | `web_session`, `a1`, `webId` (first unnamed column in DevTools is usually `a1`) |
 | Zhihu | `.zhihu.com` | `z_c0`, `_zap` |
 | Tieba | `.baidu.com` | `BDUSS`, `BAIDUID` |
 
-4. Paste into `.env`:
+4. Paste into `.env` on **one line**, wrapped in **single quotes** (cookie values contain `=`):
 
 ```bash
-MEDIACRAWLER_XHS_COOKIE="web_session=abc123; a1=def456; ..."
-MEDIACRAWLER_ZHIHU_COOKIE="z_c0=xxx; _zap=yyy; ..."
-MEDIACRAWLER_TIEBA_COOKIE="BDUSS=xxx; BAIDUID=yyy; ..."
+MEDIACRAWLER_XHS_COOKIE='web_session=abc123; a1=def456; ...'
+MEDIACRAWLER_ZHIHU_COOKIE='z_c0=xxx; d_c0=yyy; _zap=zzz; ...'
+MEDIACRAWLER_TIEBA_COOKIE='BDUSS=xxx; STOKEN=yyy; TIEBAUID=zzz; ...'
 ```
+
+Without quotes, parsers treat the first `=` after the variable name as the end of the value (`BDUSS` only). A truncated or unclosed quote on one line can break parsing for every cookie below it.
 
 ### Mode C — Phone + Password (Not recommended)
 

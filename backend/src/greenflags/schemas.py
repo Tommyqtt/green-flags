@@ -153,6 +153,7 @@ class TraceEventType(StrEnum):
     TOKEN = "token"
     REFLECTION = "reflection"
     FINAL_REPORT = "final_report"
+    CACHE_HIT = "cache_hit"
     ERROR = "error"
     DONE = "done"
 

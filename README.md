@@ -123,11 +123,11 @@ uv run streamlit run app.py
 ## Development Roadmap
 
 - [x] Phase 0 — Spec & repo scaffold ([setup guide](docs/phase-0-environment.md))
-- [ ] Phase 1 — MVP: end-to-end CLI on XHS ([guide](docs/phase-1-mvp.md)) (Weeks 1-2)
-- [ ] Phase 2 — MCP server extraction (Weeks 3-5)
-- [ ] Phase 3 — Multi-agent + eval (Weeks 6-8)
-- [ ] Phase 4 — Next.js frontend (Weeks 9-10)
-- [ ] Phase 5 — Launch & blog posts (Weeks 11-12)
+- [x] Phase 1 — MVP: end-to-end CLI on XHS ([guide](docs/phase-1-mvp.md)) (Weeks 1-2)
+- [ ] Phase 2 — MCP server extraction ([guide](docs/phase-2-engineering.md)) (Weeks 3-5)
+- [ ] Phase 3 — Multi-agent + eval ([guide](docs/phase-3-quality.md)) (Weeks 6-8)
+- [ ] Phase 4 — Next.js frontend ([guide](docs/phase-4-frontend.md)) (Weeks 9-10)
+- [ ] Phase 5 — Launch & blog posts ([guide](docs/phase-5-launch.md)) (Weeks 11-12)
 
 See [`docs/architecture.md`](docs/architecture.md) for the full spec.
 The original (pre-rename) design spec is preserved in [`AvoidPit-Agent-SPEC.md`](AvoidPit-Agent-SPEC.md).
