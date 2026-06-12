@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from uuid import uuid5, NAMESPACE_URL
+
 import structlog
 from qdrant_client import AsyncQdrantClient
 from qdrant_client.models import Distance, VectorParams
@@ -12,7 +14,7 @@ logger = structlog.get_logger(__name__)
 settings = get_settings()
 
 COMMENTS_COLLECTION = "greenflags_comments"
-VECTOR_SIZE = 1024  # bge-large-zh-v1.5
+VECTOR_SIZE = settings.embedding_vector_size
 
 _client: AsyncQdrantClient | None = None
 
@@ -47,7 +49,7 @@ async def upsert_comments(comment_ids: list[str], vectors: list[list[float]], pa
 
     q = get_qdrant()
     points = [
-        PointStruct(id=i, vector=vec, payload=payload)
-        for i, (vec, payload) in enumerate(zip(vectors, payloads))
+        PointStruct(id=str(uuid5(NAMESPACE_URL, comment_id)), vector=vec, payload=payload)
+        for comment_id, vec, payload in zip(comment_ids, vectors, payloads, strict=True)
     ]
     await q.upsert(collection_name=COMMENTS_COLLECTION, points=points)

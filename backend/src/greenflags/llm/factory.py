@@ -25,6 +25,8 @@ def _build_litellm(model: str, **kwargs: Any) -> ChatLiteLLM:
 
     if model.startswith("deepseek/"):
         extra["api_key"] = settings.deepseek_api_key
+    elif model.startswith("dashscope/"):
+        extra["api_key"] = settings.qwen_api_key
     elif model.startswith("anthropic/"):
         extra["api_key"] = settings.anthropic_api_key
     elif model.startswith("openai/"):

@@ -33,6 +33,7 @@ class Settings(BaseSettings):
 
     # ── LLM providers ─────────────────────────────────────────────────────────
     deepseek_api_key: str = Field(default="", alias="DEEPSEEK_API_KEY")
+    qwen_api_key: str = Field(default="", alias="QWEN_API_KEY")
     anthropic_api_key: str = Field(default="", alias="ANTHROPIC_API_KEY")
     openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")
 
@@ -53,6 +54,8 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379"
     qdrant_url: str = "http://localhost:6333"
     sqlite_path: str = "./data/greenflags.db"
+    embedding_model: str = "BAAI/bge-small-zh-v1.5"
+    embedding_vector_size: int = 512
 
     # ── MCP ───────────────────────────────────────────────────────────────────
     mcp_server_path: str = "./mcp-server"

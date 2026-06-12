@@ -2,11 +2,11 @@
 LangGraph DAG definition.
 
 Topology:
-    planner → searcher → filter → synthesizer → reflector
-                                                     │
-              ◄──────────────────────────────────────┘ (if should_loop)
-                                                     │
-                                                    END
+    planner → searcher → filter → embedder → synthesizer → reflector
+                                                                │
+              ◄─────────────────────────────────────────────────┘ (if should_loop)
+                                                                │
+                                                               END
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from __future__ import annotations
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
 
+from greenflags.agents.embedder import embedder_node
 from greenflags.agents.filter import filter_node
 from greenflags.agents.planner import planner_node
 from greenflags.agents.reflector import reflector_node
@@ -39,13 +40,15 @@ def build_graph() -> StateGraph:
     graph.add_node("planner", planner_node)
     graph.add_node("searcher", searcher_node)
     graph.add_node("filter", filter_node)
+    graph.add_node("embedder", embedder_node)
     graph.add_node("synthesizer", synthesizer_node)
     graph.add_node("reflector", reflector_node)
 
     graph.set_entry_point("planner")
     graph.add_edge("planner", "searcher")
     graph.add_edge("searcher", "filter")
-    graph.add_edge("filter", "synthesizer")
+    graph.add_edge("filter", "embedder")
+    graph.add_edge("embedder", "synthesizer")
     graph.add_edge("synthesizer", "reflector")
 
     graph.add_conditional_edges(
