@@ -47,6 +47,36 @@ Respond ONLY with a JSON object (no markdown fences):
 """
 
 
+def _strip_json_fences(raw: str) -> str:
+    raw = raw.strip()
+    if raw.startswith("```"):
+        raw = raw.split("\n", 1)[1].rsplit("```", 1)[0]
+    return raw.strip()
+
+
+def _load_judge_json(raw: str) -> dict[str, Any]:
+    return json.loads(_strip_json_fences(raw), strict=False)
+
+
+async def _repair_judge_json(raw: str) -> dict[str, Any]:
+    llm = get_judge_llm()
+    response = await llm.ainvoke([
+        {
+            "role": "system",
+            "content": (
+                "You repair malformed JSON. Return ONLY one valid JSON object. "
+                "Do not add facts, remove facts, or wrap the output in markdown."
+            ),
+        },
+        {
+            "role": "user",
+            "content": f"Repair this judge JSON so Python json.loads can parse it:\n{raw}",
+        },
+    ])
+    repaired = response.content if hasattr(response, "content") else str(response)
+    return _load_judge_json(repaired)
+
+
 async def score_report(
     query: str,
     expected_topics: list[str],
@@ -79,4 +109,8 @@ async def score_report(
     ])
 
     raw = response.content if hasattr(response, "content") else str(response)
-    return json.loads(raw)
+    try:
+        return _load_judge_json(raw)
+    except json.JSONDecodeError as exc:
+        logger.warning("judge_json_parse_failed", error=str(exc))
+        return await _repair_judge_json(raw)

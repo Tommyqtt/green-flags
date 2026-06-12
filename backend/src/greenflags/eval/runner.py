@@ -67,6 +67,9 @@ async def run_dataset(dataset: str = "v1", query_ids: list[str] | None = None) -
             final_state = await graph.ainvoke(initial_state, graph_invoke_config(session_id))
             latency_ms = (time.time() - start) * 1000
             report = final_state.get("report")
+            reflection = final_state.get("reflection")
+            plan_history = final_state.get("plan_history") or []
+            iterations = final_state.get("iteration", 0)
 
             scores = await score_report(
                 query=item["query"],
@@ -80,6 +83,12 @@ async def run_dataset(dataset: str = "v1", query_ids: list[str] | None = None) -
                 "query_id": item["id"],
                 "query": item["query"],
                 "latency_ms": latency_ms,
+                "iterations": iterations,
+                "plan_count": len(plan_history),
+                "reflection_triggered": len(plan_history) > 1,
+                "max_iterations_reached": bool(
+                    reflection.max_iterations_reached if reflection is not None else False
+                ),
                 **scores,
             }
         except Exception as exc:

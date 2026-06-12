@@ -1,0 +1,10 @@
+{"id":"jp_visa_001","query":"我想避雷办理日本签证","expected_topics":["拒签红线","材料造假","领区差异","代办机构","在职证明"],"min_citations":5,"domain":"visa"}
+{"id":"medical_001","query":"避雷上海医美机构","expected_topics":["资质认证","术后纠纷","价格陷阱","黑心诊所","修复风险"],"min_citations":3,"domain":"medical"}
+{"id":"rental_001","query":"在北京租房踩坑","expected_topics":["中介骗局","二房东","押金不退","合同陷阱","黑中介"],"min_citations":3,"domain":"rental"}
+{"id":"edu_001","query":"避雷少儿英语培训机构","expected_topics":["跑路风险","课时费陷阱","外教质量","退费难","虚假宣传"],"min_citations":3,"domain":"education"}
+{"id":"electronics_001","query":"避雷二手iPhone购买","expected_topics":["翻新机","激活锁","电池健康","假冒配件","黑市来源"],"min_citations":3,"domain":"electronics"}
+{"id":"renovation_001","query":"第一次装修怎么避雷装修公司","expected_topics":["增项加价","合同漏项","材料以次充好","工期拖延","售后扯皮"],"min_citations":3,"domain":"renovation"}
+{"id":"travel_001","query":"带爸妈报旅游团怎么避雷","expected_topics":["低价团套路","强制购物","自费项目","导游态度","行程缩水"],"min_citations":3,"domain":"travel"}
+{"id":"car_001","query":"买二手车怎么避雷不被坑","expected_topics":["事故车","调表车","泡水车","贷款手续费","过户质保"],"min_citations":3,"domain":"car"}
+{"id":"pet_001","query":"养猫看宠物医院怎么避雷","expected_topics":["过度检查","乱开药","收费不透明","误诊风险","疫苗绝育"],"min_citations":3,"domain":"pet"}
+{"id":"wedding_001","query":"订婚纱照和婚庆怎么避雷","expected_topics":["隐形消费","样片冒充客片","精修加价","合同违约","临时换团队"],"min_citations":3,"domain":"wedding"}

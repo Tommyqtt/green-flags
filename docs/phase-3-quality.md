@@ -222,6 +222,7 @@ Guidelines:
 
 - `expected_topics` are the angles a *good* report must touch — the judge measures coverage against these.
 - 4–6 topics per query; concrete, colloquial Chinese ("强制购物", not "consumer rights").
+- Prefer specific, curated prompts over generic ones: include a city, role, company/service type, product category, or life situation when it helps retrieval (e.g. "深圳产品经理面试外包岗怎么避雷", not just "找工作怎么避雷").
 - Hand-curate for v1 (the spec's recommendation). Do not auto-scrape — you want clean ground truth.
 - Keep a frozen 10-query subset (`v1_ci.jsonl`) for CI so nightly runs are cheap and stable.
 
@@ -270,6 +271,13 @@ Fill `docs/eval-methodology.md` with a table comparing **phase1-passthrough** (S
 **Learn:** The single biggest separator between a hobby project and a "production-grade" one is a *measured* before/after. "Reflection improved coverage by 40%" is a résumé bullet only if you have both numbers.
 
 **Exit check:** `docs/eval-methodology.md` has a populated comparison table, and you can state the reflection loop's measured coverage delta on ≥ 3 queries.
+
+Status note from 2026-06-13: the full `v1` run was attempted and documented in
+`docs/eval-methodology.md`, but halted after 7/30 rows because repeated XHS
+`DataFetchError` / 0-row searches made hard reflected queries take about
+8 minutes. The measured reflection delta exists for ≥ 3 queries, but a clean
+30-query `phase3-full` benchmark should wait for XHS recovery or an eval-time
+platform circuit breaker.
 
 ---
 
