@@ -46,6 +46,61 @@ Respond ONLY with a JSON object matching this schema (no markdown fences):
 """
 
 
+def _strip_json_fences(raw: str) -> str:
+    raw = raw.strip()
+    if raw.startswith("```"):
+        raw = raw.split("\n", 1)[1].rsplit("```", 1)[0]
+    return raw.strip()
+
+
+def _load_plan_json(raw: str) -> dict:
+    return json.loads(_strip_json_fences(raw), strict=False)
+
+
+async def _repair_plan_json(llm, raw: str) -> dict:
+    response = await llm.ainvoke([
+        {
+            "role": "system",
+            "content": (
+                "You repair malformed JSON. Return ONLY one valid JSON object. "
+                "Do not add facts, remove facts, or wrap the output in markdown."
+            ),
+        },
+        {
+            "role": "user",
+            "content": f"Repair this search-plan JSON so Python json.loads can parse it:\n{raw}",
+        },
+    ])
+    repaired = response.content if hasattr(response, "content") else str(response)
+    return _load_plan_json(repaired)
+
+
+def _parse_target_platforms(raw_platforms: list[str] | None) -> list[Platform]:
+    platforms: list[Platform] = []
+    for value in raw_platforms or ["xhs", "zhihu"]:
+        try:
+            platform = Platform(value)
+        except ValueError:
+            logger.warning("planner_unsupported_platform_ignored", platform=value)
+            continue
+        if platform not in platforms:
+            platforms.append(platform)
+
+    if not platforms:
+        platforms = [Platform.XHS, Platform.ZHIHU]
+    return platforms
+
+
+def _parse_expected_depth(raw_depth: str | None) -> str:
+    if raw_depth in {"shallow", "deep"}:
+        return raw_depth
+    if raw_depth == "medium":
+        return "deep"
+    if raw_depth is not None:
+        logger.warning("planner_unsupported_expected_depth_ignored", expected_depth=raw_depth)
+    return "shallow"
+
+
 async def planner_node(state: GraphState) -> GraphState:
     """Generate a SearchPlan from the user query (or refine based on reflection feedback)."""
     logger.info("planner_node_start", iteration=state["iteration"], query=state["user_query"])
@@ -73,16 +128,18 @@ async def planner_node(state: GraphState) -> GraphState:
     ])
 
     raw = response.content if hasattr(response, "content") else str(response)
-    if raw.strip().startswith("```"):
-        raw = raw.strip().split("\n", 1)[1].rsplit("```", 1)[0]
-    plan_dict = json.loads(raw)
+    try:
+        plan_dict = _load_plan_json(raw)
+    except json.JSONDecodeError as exc:
+        logger.warning("planner_json_parse_failed", error=str(exc))
+        plan_dict = await _repair_plan_json(llm, raw)
 
     plan = SearchPlan(
         refined_intent=plan_dict["refined_intent"],
-        target_platforms=[Platform(p) for p in plan_dict.get("target_platforms", ["xhs", "zhihu"])],
+        target_platforms=_parse_target_platforms(plan_dict.get("target_platforms")),
         keyword_groups=[KeywordGroup(**kg) for kg in plan_dict["keyword_groups"]],
         expected_post_count_per_platform=plan_dict.get("expected_post_count_per_platform", 20),
-        expected_depth=plan_dict.get("expected_depth", "shallow"),
+        expected_depth=_parse_expected_depth(plan_dict.get("expected_depth")),
         topic_entities=plan_dict.get("topic_entities", []),
         pitfall_signals=plan_dict.get("pitfall_signals", []),
     )

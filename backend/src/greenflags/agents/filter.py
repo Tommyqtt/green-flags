@@ -38,6 +38,7 @@ logger = structlog.get_logger(__name__)
 settings = get_settings()
 
 BATCH_SIZE = 20
+MIN_POSTS_AFTER_FILTER = 4
 
 MAKING_INTENT_TERMS = ("做", "制作", "自制", "烘焙", "甜品", "蛋糕")
 MAKING_PROCESS_TERMS = (
@@ -158,7 +159,9 @@ async def _classify_batch(llm, items: list[dict], intent_context: str) -> list[F
     raw = _strip_json_fences(raw)
 
     decisions = []
-    for d in json.loads(raw):
+    for d in json.loads(raw, strict=False):
+        if isinstance(d, dict) and "category" not in d and "label" in d:
+            d = {**d, "category": d["label"]}
         decisions.append(FilterDecision(**d))
     return decisions
 
@@ -169,56 +172,36 @@ async def filter_node(state: GraphState) -> GraphState:
     if corpus is None:
         raise ValueError("filter_node called without raw_corpus")
 
-    # ── Phase 1 stub: passthrough — copy raw_corpus to filtered_corpus ────────
-    making_intent = _is_making_intent(state)
-    retained_posts = []
-    decisions: list[FilterDecision] = []
+    plan = _ensure_plan_signals(state.get("current_plan"))
+    user_query = state["user_query"]
+    intent_context = _build_intent_context({**state, "current_plan": plan})
+    making_intent = _is_making_intent({**state, "current_plan": plan})
+
+    llm = get_llm(settings.llm_filter_model)
+
+    all_items: list[dict] = []
+    auto_reject: list[FilterDecision] = []
+    quality_post_ids: set[str] = set()
+
     for post in corpus.posts:
         text = f"{post.title} {post.content}".strip()
+        item_id = f"post:{post.post_id}"
         if making_intent and not _matches_making_process(text):
-            decisions.append(
+            auto_reject.append(
                 FilterDecision(
-                    item_id=f"post:{post.post_id}",
+                    item_id=item_id,
                     category="off_topic",
                     confidence=0.85,
                     reason="purchase/restaurant review is weak evidence for a making-process query",
                 )
             )
             continue
-        retained_posts.append(post)
-
-    passthrough = FilteredCorpus(
-        posts=retained_posts,
-        comments=corpus.comments,
-        decisions=decisions,
-        retained_ratio=(len(retained_posts) + len(corpus.comments)) / max(1, len(corpus.posts) + len(corpus.comments)),
-    )
-    logger.info(
-        "filter_node_passthrough_phase1",
-        posts=len(retained_posts),
-        rejected=len(decisions),
-        comments=len(corpus.comments),
-    )
-    return {**state, "filtered_corpus": passthrough}
-    # ── End Phase 1 stub — restore logic below in Phase 3 ─────────────────────
-
-    plan = _ensure_plan_signals(state.get("current_plan"))
-    user_query = state["user_query"]
-    intent_context = _build_intent_context({**state, "current_plan": plan})
-
-    llm = get_llm(settings.llm_filter_model)
-
-    all_items: list[dict] = []
-    auto_reject: list[FilterDecision] = []
-
-    for post in corpus.posts:
-        text = f"{post.title} {post.content}".strip()
-        item_id = f"post:{post.post_id}"
         if not _heuristic_filter(text):
             auto_reject.append(
                 FilterDecision(item_id=item_id, category="low_quality", confidence=0.9, reason="heuristic quality gate")
             )
             continue
+        quality_post_ids.add(item_id)
         if not passes_heuristic_intent(text, user_query=user_query, plan=plan):
             auto_reject.append(
                 FilterDecision(item_id=item_id, category="off_topic", confidence=0.85, reason="intent overlap gate")
@@ -258,6 +241,17 @@ async def filter_node(state: GraphState) -> GraphState:
         try:
             decisions = await _classify_batch(llm, batch, intent_context)
             all_decisions.extend(decisions)
+            decided_ids = {decision.item_id for decision in decisions}
+            for item in batch:
+                if item["item_id"] not in decided_ids:
+                    all_decisions.append(
+                        FilterDecision(
+                            item_id=item["item_id"],
+                            category="low_quality",
+                            confidence=0.6,
+                            reason="classifier omitted item",
+                        )
+                    )
         except Exception as exc:
             logger.warning("filter_batch_failed", batch_start=i, error=str(exc))
             for item in batch:
@@ -266,8 +260,32 @@ async def filter_node(state: GraphState) -> GraphState:
                 )
 
     valuable_ids = {d.item_id for d in all_decisions if d.category == "valuable"}
+    omitted_item_ids = {d.item_id for d in all_decisions if d.reason == "classifier omitted item"}
 
     filtered_posts = [p for p in corpus.posts if f"post:{p.post_id}" in valuable_ids]
+    if len(filtered_posts) < MIN_POSTS_AFTER_FILTER and quality_post_ids:
+        backfill_needed = MIN_POSTS_AFTER_FILTER - len(filtered_posts)
+        backfill_pool = [
+            post
+            for post in corpus.posts
+            if f"post:{post.post_id}" in quality_post_ids
+            and f"post:{post.post_id}" not in valuable_ids
+            and f"post:{post.post_id}" not in omitted_item_ids
+        ]
+        backfill_posts = rank_posts(backfill_pool, user_query=user_query, plan=plan, top_k=backfill_needed)
+        for post in backfill_posts:
+            item_id = f"post:{post.post_id}"
+            valuable_ids.add(item_id)
+            all_decisions.append(
+                FilterDecision(
+                    item_id=item_id,
+                    category="valuable",
+                    confidence=0.45,
+                    reason="coverage safety floor",
+                )
+            )
+        filtered_posts = [p for p in corpus.posts if f"post:{p.post_id}" in valuable_ids]
+
     filtered_comments = [c for c in corpus.comments if f"comment:{c.comment_id}" in valuable_ids]
 
     ranked_posts = rank_posts(filtered_posts, user_query=user_query, plan=plan, top_k=40)
@@ -283,6 +301,7 @@ async def filter_node(state: GraphState) -> GraphState:
         total=total,
         ratio=f"{retained_ratio:.2%}",
         auto_rejected=len(auto_reject),
+        safety_backfilled=sum(1 for d in all_decisions if d.reason == "coverage safety floor"),
     )
 
     trace_event = TraceEvent(

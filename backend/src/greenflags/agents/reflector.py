@@ -48,25 +48,37 @@ If score >= 0.75, set is_sufficient = true.
 """
 
 
+def _strip_json_fences(raw: str) -> str:
+    raw = raw.strip()
+    if raw.startswith("```"):
+        raw = raw.split("\n", 1)[1].rsplit("```", 1)[0]
+    return raw.strip()
+
+
+def _load_reflection_json(raw: str) -> dict:
+    return json.loads(_strip_json_fences(raw), strict=False)
+
+
+async def _repair_reflection_json(llm, raw: str) -> dict:
+    response = await llm.ainvoke([
+        {
+            "role": "system",
+            "content": (
+                "You repair malformed JSON. Return ONLY one valid JSON object. "
+                "Do not add facts, remove facts, or wrap the output in markdown."
+            ),
+        },
+        {
+            "role": "user",
+            "content": f"Repair this reflection JSON so Python json.loads can parse it:\n{raw}",
+        },
+    ])
+    repaired = response.content if hasattr(response, "content") else str(response)
+    return _load_reflection_json(repaired)
+
+
 async def reflector_node(state: GraphState) -> GraphState:
     """Evaluate report quality and decide whether to loop."""
-    # ── Phase 1 stub: always end, no loop — remove this block in Phase 3 ──────
-    reflection = ReflectionDecision(
-        is_sufficient=True,
-        score=1.0,
-        gaps=[],
-        suggested_new_keywords=[],
-        max_iterations_reached=False,
-    )
-    logger.info("reflector_node_passthrough_phase1")
-    return {
-        **state,
-        "reflection": reflection,
-        "should_loop": False,
-        "iteration": state["iteration"] + 1,
-    }
-    # ── End Phase 1 stub ────────────────────────────────────────────────────────
-
     iteration = state["iteration"]
     report = state["report"]
     max_iter = settings.max_iterations
@@ -108,7 +120,11 @@ async def reflector_node(state: GraphState) -> GraphState:
     ])
 
     raw = response.content if hasattr(response, "content") else str(response)
-    reflection_dict = json.loads(raw)
+    try:
+        reflection_dict = _load_reflection_json(raw)
+    except json.JSONDecodeError as exc:
+        logger.warning("reflector_json_parse_failed", error=str(exc))
+        reflection_dict = await _repair_reflection_json(llm, raw)
     reflection_dict["max_iterations_reached"] = False
 
     reflection = ReflectionDecision(**reflection_dict)

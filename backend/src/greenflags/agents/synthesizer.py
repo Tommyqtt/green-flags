@@ -69,6 +69,35 @@ Respond ONLY with a JSON object (no markdown fences) matching this schema:
 """
 
 
+def _strip_json_fences(raw: str) -> str:
+    raw = raw.strip()
+    if raw.startswith("```"):
+        raw = raw.split("\n", 1)[1].rsplit("```", 1)[0]
+    return raw.strip()
+
+
+def _load_report_json(raw: str) -> dict:
+    return json.loads(_strip_json_fences(raw), strict=False)
+
+
+async def _repair_report_json(llm, raw: str) -> dict:
+    response = await llm.ainvoke([
+        {
+            "role": "system",
+            "content": (
+                "You repair malformed JSON. Return ONLY one valid JSON object. "
+                "Do not add facts, remove facts, or wrap the output in markdown."
+            ),
+        },
+        {
+            "role": "user",
+            "content": f"Repair this report JSON so Python json.loads can parse it:\n{raw}",
+        },
+    ])
+    repaired = response.content if hasattr(response, "content") else str(response)
+    return _load_report_json(repaired)
+
+
 def _build_corpus_context(state: GraphState) -> str:
     """Serialize filtered corpus into a prompt-friendly string (relevance-ranked)."""
     corpus = state["filtered_corpus"]
@@ -128,7 +157,11 @@ async def synthesizer_node(state: GraphState) -> GraphState:
     ])
 
     raw = response.content if hasattr(response, "content") else str(response)
-    report_dict = json.loads(raw)
+    try:
+        report_dict = _load_report_json(raw)
+    except json.JSONDecodeError as exc:
+        logger.warning("synthesizer_json_parse_failed", error=str(exc))
+        report_dict = await _repair_report_json(llm, raw)
 
     sections = [
         ReportSection(
