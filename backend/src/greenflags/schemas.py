@@ -87,6 +87,24 @@ class SearchPlan(BaseModel):
     pitfall_signals: list[str] = Field(default_factory=list)
 
 
+# ── Clarification ─────────────────────────────────────────────────────────────
+
+
+class ClarificationQuestion(BaseModel):
+    field: str
+    question: str
+    why_it_matters: str
+
+
+class ClarificationAssessment(BaseModel):
+    is_specific_enough: bool
+    specificity_score: float = Field(ge=0.0, le=1.0)
+    missing_dimensions: list[str] = Field(default_factory=list)
+    clarification_questions: list[ClarificationQuestion] = Field(default_factory=list)
+    assumed_scope: list[str] = Field(default_factory=list)
+    search_implications: list[str] = Field(default_factory=list)
+
+
 # ── Filtering ─────────────────────────────────────────────────────────────────
 
 
@@ -127,6 +145,8 @@ class Report(BaseModel):
     title: str
     summary: str  # 2-3 sentence TL;DR
     sections: list[ReportSection] = Field(default_factory=list)
+    clarification_questions: list[ClarificationQuestion] = Field(default_factory=list)
+    scope_note: str = ""
     sources_used: int = 0
     generated_at: datetime
 
@@ -147,6 +167,7 @@ class ReflectionDecision(BaseModel):
 
 class TraceEventType(StrEnum):
     AGENT_START = "agent_start"
+    CLARIFICATION = "clarification"
     PLAN = "plan"
     TOOL_CALL = "tool_call"
     TOOL_RESULT = "tool_result"

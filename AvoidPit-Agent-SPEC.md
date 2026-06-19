@@ -404,9 +404,9 @@ class FilterDecision(BaseModel):
 
 ### 6.4 Synthesizer Agent
 
-**Responsibility**: Convert filtered corpus → structured report.
+**Responsibility**: Convert filtered corpus → structured report data that can be rendered into the final Markdown artifact.
 
-**Output format**:
+**Internal output format**:
 ```python
 class Report(BaseModel):
     title: str
@@ -430,7 +430,21 @@ class Citation(BaseModel):
     upvotes: int | None
 ```
 
-**Critical rule**: Every claim must be backed by a citation. The Synthesizer prompt enforces this by requiring citations to be embedded as markdown footnotes.
+**Final user artifact**: The app renders `Report` through a deterministic Markdown renderer. The delivered Markdown file should include:
+
+- Executive summary and scope note
+- Evidence snapshot with source, citation, platform, and risk-count statistics
+- Mermaid risk-distribution chart for Markdown viewers that support diagrams
+- Risk matrix table summarizing each pitfall and recommended action
+- Detailed finding sections with footnoted citations
+- Open clarification questions when the query was underspecified
+- Source appendix and method notes documenting the 避雷 process
+
+The delivered artifact is also written to audit storage on every CLI/API return:
+`REPORT_AUDIT_DIR` contains the exact Markdown shown to the user plus a JSON
+sidecar with query, platforms, cache-hit status, audit paths, and report payload.
+
+**Critical rule**: Every claim must be backed by a citation. The Synthesizer prompt enforces this in structured JSON; the Markdown renderer converts citations into footnotes and a source appendix.
 
 **Model**: `claude-3-5-sonnet` (best for structured + long context).
 
@@ -634,7 +648,7 @@ data: {"type":"token","payload":"## 1. 拒签红线\n\n"}
 
 ...
 
-data: {"type":"final_report","payload":{...full Report JSON...}}
+data: {"type":"final_report","payload":{...full Report JSON plus markdown artifact and audit paths...}}
 
 data: [DONE]
 ```
@@ -664,7 +678,7 @@ Trigger batch eval on a dataset. Returns job ID; results polled via `/api/eval/s
 - **ChatWindow**: Streaming chat with markdown rendering
 - **ThinkingTrace**: Collapsible panel showing live agent steps
 - **CitationCard**: Hover-to-preview citation with quote + source
-- **ReportRenderer**: Renders final structured report with anchor links to citations
+- **ReportRenderer**: Renders the canonical Markdown artifact with evidence stats, risk matrix, source appendix, and anchor links to citations
 
 ### 11.3 UX Principles
 

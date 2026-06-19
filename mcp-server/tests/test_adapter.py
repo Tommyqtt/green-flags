@@ -1,6 +1,5 @@
 """Unit tests for the MediaCrawler adapter."""
 
-import asyncio
 import json
 
 import pytest
@@ -72,6 +71,8 @@ async def test_adapter_search_xhs_wired(monkeypatch):
         return None
 
     adapter = get_adapter()
+    monkeypatch.setenv("MEDIACRAWLER_MAX_KEYWORDS_PER_RUN", "0")
+    monkeypatch.setenv("MEDIACRAWLER_MAX_POSTS_PER_KEYWORD", "0")
     monkeypatch.setattr(
         "media_crawler_mcp.adapters.mediacrawler_adapter._run_xhs_crawler_unlocked",
         fake_run,
@@ -127,6 +128,8 @@ async def test_adapter_search_xhs_batch_wired(monkeypatch):
         return None
 
     adapter = get_adapter()
+    monkeypatch.setenv("MEDIACRAWLER_MAX_KEYWORDS_PER_RUN", "0")
+    monkeypatch.setenv("MEDIACRAWLER_MAX_POSTS_PER_KEYWORD", "0")
     monkeypatch.setattr(
         "media_crawler_mcp.adapters.mediacrawler_adapter._run_xhs_crawler_unlocked",
         fake_run,

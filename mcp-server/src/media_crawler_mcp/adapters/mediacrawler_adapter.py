@@ -54,6 +54,10 @@ def _max_comments_per_note() -> int:
     return max(1, int(os.getenv("MEDIACRAWLER_MAX_COMMENTS_PER_NOTE", "20")))
 
 
+def _browser_launch_timeout() -> int:
+    return max(5, int(os.getenv("MEDIACRAWLER_BROWSER_LAUNCH_TIMEOUT", "15")))
+
+
 class _MediaCrawlerPayloadFilter(logging.Filter):
     """Drop huge JSON payload lines from crawl logs (file + any console handlers)."""
 
@@ -282,6 +286,7 @@ def _configure_xhs(keywords: list[str] | str, limit_per_keyword: int, **kwargs: 
     mc_config.SAVE_DATA_OPTION = "jsonl"
     mc_config.ENABLE_CDP_MODE = True
     mc_config.CDP_CONNECT_EXISTING = False
+    mc_config.BROWSER_LAUNCH_TIMEOUT = _browser_launch_timeout()
     # QR login needs a visible browser; headless CDP often fails and breaks scan detection.
     headless = os.getenv("MEDIACRAWLER_HEADLESS", "false").lower() in ("1", "true", "yes")
     if mc_config.LOGIN_TYPE == "qrcode":
@@ -506,6 +511,7 @@ def _configure_xhs_detail_batch(
     mc_config.CRAWLER_MAX_COMMENTS_COUNT_SINGLENOTES = max_comments
     mc_config.ENABLE_CDP_MODE = True
     mc_config.CDP_CONNECT_EXISTING = False
+    mc_config.BROWSER_LAUNCH_TIMEOUT = _browser_launch_timeout()
     mc_config.SAVE_LOGIN_STATE = True
     headless = os.getenv("MEDIACRAWLER_HEADLESS", "false").lower() in ("1", "true", "yes")
     if mc_config.LOGIN_TYPE == "qrcode":
@@ -543,6 +549,7 @@ def _configure_zhihu(keywords: list[str] | str, limit_per_keyword: int) -> None:
     mc_config.SAVE_DATA_OPTION = "jsonl"
     mc_config.ENABLE_CDP_MODE = True
     mc_config.CDP_CONNECT_EXISTING = False
+    mc_config.BROWSER_LAUNCH_TIMEOUT = _browser_launch_timeout()
     mc_config.SAVE_LOGIN_STATE = True
     headless = os.getenv("MEDIACRAWLER_HEADLESS", "false").lower() in ("1", "true", "yes")
     if mc_config.LOGIN_TYPE == "qrcode":
@@ -644,6 +651,7 @@ def _configure_tieba(keywords: list[str] | str, limit_per_keyword: int) -> None:
     mc_config.SAVE_DATA_OPTION = "jsonl"
     mc_config.ENABLE_CDP_MODE = True
     mc_config.CDP_CONNECT_EXISTING = False
+    mc_config.BROWSER_LAUNCH_TIMEOUT = _browser_launch_timeout()
     mc_config.SAVE_LOGIN_STATE = True
     headless = os.getenv("MEDIACRAWLER_HEADLESS", "false").lower() in ("1", "true", "yes")
     if mc_config.LOGIN_TYPE == "qrcode":
@@ -748,7 +756,6 @@ async def _ensure_xhs_comments_cached(post_ids: list[str], limit_per_post: int) 
     )
     async with _crawler_browser_lock:
         _configure_xhs_detail_batch(note_specs, max_comments=limit_per_post)
-        import config as mc_config
         phase = f"comments for {len(note_specs)} note(s)"
         await _run_xhs_crawler_unlocked(phase)
         still_missing = [pid for pid in missing if not _read_xhs_comments_jsonl(pid, 1)]
@@ -875,7 +882,6 @@ class MediaCrawlerAdapter:
             async with _crawler_browser_lock:
                 _configure_xhs(keyword_list, limit_per_keyword, **kwargs)
                 before_line = _jsonl_line_count(_search_contents_jsonl_path("xhs"))
-                import config as mc_config
                 await _run_xhs_crawler_unlocked(phase=f"search ({', '.join(keyword_list)})")
                 posts = _read_xhs_jsonl(keyword_list, limit_per_keyword, since_line=before_line)
             logger.info("mediacrawler_xhs_search_done", keywords=keyword_list, count=len(posts))
@@ -886,7 +892,6 @@ class MediaCrawlerAdapter:
             async with _crawler_browser_lock:
                 _configure_zhihu(keyword_list, limit_per_keyword)
                 before_line = _jsonl_line_count(_search_contents_jsonl_path("zhihu"))
-                import config as mc_config
                 await _run_zhihu_crawler_unlocked(phase=f"zhihu search ({', '.join(keyword_list)})")
                 posts = _read_zhihu_jsonl(keyword_list, limit_per_keyword, since_line=before_line)
             if not posts:

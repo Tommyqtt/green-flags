@@ -16,6 +16,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from greenflags.agents.graph import build_graph, graph_invoke_config
+from greenflags.reporting import report_payload_with_markdown, write_report_audit_files
 from greenflags.schemas import TraceEventType
 from greenflags.storage.redis_client import close_redis, get_cached_report, set_cached_report
 from greenflags.tools.mcp_client import close_mcp_client
@@ -45,6 +46,19 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
         data = json.dumps({"type": event_type, "payload": payload}, ensure_ascii=False)
         return f"data: {data}\n\n"
 
+    def _payload_with_audit(payload: dict, *, cache_hit: bool) -> dict:
+        try:
+            return write_report_audit_files(
+                payload,
+                query=request.query,
+                platforms=platform_list,
+                session_id=session_id,
+                cache_hit=cache_hit,
+            )
+        except Exception as exc:
+            logger.warning("report_audit_write_failed", error=str(exc), session_id=session_id)
+            return payload
+
     # ── Cache check ───────────────────────────────────────────────────────────
     try:
         cached = await get_cached_report(request.query, platform_list)
@@ -53,21 +67,24 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
 
     if cached:
         logger.info("chat_cache_hit", session_id=session_id, query=request.query)
+        cached_payload = _payload_with_audit(report_payload_with_markdown(cached), cache_hit=True)
         yield _sse(TraceEventType.CACHE_HIT.value, {"ttl_seconds": 86400})
-        yield _sse(TraceEventType.FINAL_REPORT.value, cached)
+        yield _sse(TraceEventType.FINAL_REPORT.value, cached_payload)
         yield "data: [DONE]\n\n"
         await close_redis()
         return
 
     # ── Full graph run ────────────────────────────────────────────────────────
-    yield _sse(TraceEventType.AGENT_START.value, {"name": "planner"})
+    yield _sse(TraceEventType.AGENT_START.value, {"name": "clarifier"})
 
     graph = build_graph()
 
     initial_state = {
         "user_query": request.query,
         "session_id": session_id,
+        "requested_platforms": platform_list,
         "iteration": 0,
+        "clarification_assessment": None,
         "current_plan": None,
         "plan_history": [],
         "raw_corpus": None,
@@ -87,7 +104,7 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
 
             if kind == "on_chain_start":
                 node = event.get("name", "")
-                if node in ("planner", "searcher", "filter", "synthesizer", "reflector"):
+                if node in ("clarifier", "planner", "searcher", "filter", "synthesizer", "reflector"):
                     yield _sse(TraceEventType.AGENT_START.value, {"name": node})
 
             elif kind == "on_chain_end":
@@ -102,7 +119,7 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
                 # Capture report as it comes out of the synthesizer node
                 if output.get("report") and report_dict is None:
                     report_obj = output["report"]
-                    report_dict = report_obj.model_dump(mode="json") if hasattr(report_obj, "model_dump") else report_obj
+                    report_dict = report_payload_with_markdown(report_obj)
 
             elif kind == "on_chain_stream":
                 chunk = event.get("data", {}).get("chunk", "")
@@ -110,6 +127,7 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
                     yield _sse(TraceEventType.TOKEN.value, {"text": str(chunk)})
 
         if report_dict:
+            report_dict = _payload_with_audit(report_dict, cache_hit=False)
             yield _sse(TraceEventType.FINAL_REPORT.value, report_dict)
             try:
                 await set_cached_report(request.query, platform_list, report_dict)

@@ -43,6 +43,8 @@ Rules:
 6. Do NOT introduce causes, temperatures, ingredients, or procedural advice that is not explicitly supported by the corpus.
 7. If the corpus is sparse or mixed-quality, produce fewer sections and state the evidence limitation in the summary.
 8. Phrase causal explanations as "用户提到/帖子显示/可能与...有关" unless the corpus explicitly proves the cause.
+9. If clarification_context says the question lacks user-specific details, mention in the summary that the
+   report is based on the assumed scope and avoid one-size-fits-all conclusions.
 
 Respond ONLY with a JSON object (no markdown fences) matching this schema:
 {
@@ -119,6 +121,42 @@ def _build_corpus_context(state: GraphState) -> str:
     return "\n".join(lines)
 
 
+def _parse_citation(c: dict) -> Citation:
+    excerpt = c.get("excerpt") or c.get("quote") or c.get("text") or c.get("content") or ""
+    if not excerpt:
+        logger.warning("synthesizer_citation_missing_excerpt", citation_keys=list(c.keys()))
+
+    platform_raw = c.get("platform") or Platform.XHS.value
+    return Citation(
+        platform=Platform(platform_raw),
+        author_pseudonym=str(c.get("author_pseudonym") or "匿名用户"),
+        excerpt=str(excerpt)[:80],
+        url=str(c.get("url") or ""),
+        upvotes=c.get("upvotes"),
+    )
+
+
+def _build_clarification_context(state: GraphState) -> str:
+    assessment = state.get("clarification_assessment")
+    if not assessment:
+        return "No clarification context."
+
+    questions = [
+        f"- {q.field}: {q.question} ({q.why_it_matters})"
+        for q in assessment.clarification_questions
+    ]
+    return "\n".join(
+        [
+            f"is_specific_enough: {assessment.is_specific_enough}",
+            f"specificity_score: {assessment.specificity_score}",
+            f"missing_dimensions: {', '.join(assessment.missing_dimensions)}",
+            f"assumed_scope: {'; '.join(assessment.assumed_scope)}",
+            "clarification_questions:",
+            *questions,
+        ]
+    )
+
+
 async def synthesizer_node(state: GraphState) -> GraphState:
     """Generate the structured report from the filtered corpus."""
     plan = state["current_plan"]
@@ -132,6 +170,12 @@ async def synthesizer_node(state: GraphState) -> GraphState:
             title="证据不足，暂不生成避雷结论",
             summary="本次检索没有获得可用的用户帖子或评论，因此不能可靠总结避雷结论。建议扩大或调整关键词后再试。",
             sections=[],
+            clarification_questions=state.get("clarification_assessment").clarification_questions
+            if state.get("clarification_assessment")
+            else [],
+            scope_note="; ".join(state.get("clarification_assessment").assumed_scope)
+            if state.get("clarification_assessment")
+            else "",
             sources_used=0,
             generated_at=datetime.now(tz=UTC),
         )
@@ -144,9 +188,11 @@ async def synthesizer_node(state: GraphState) -> GraphState:
     )
 
     corpus_context = _build_corpus_context(state)
+    clarification_context = _build_clarification_context(state)
     user_msg = (
         f"User query: {state['user_query']}\n"
         f"Refined intent: {plan.refined_intent if plan else 'N/A'}\n\n"
+        f"Clarification context:\n{clarification_context}\n\n"
         f"Corpus:\n{corpus_context}"
     )
 
@@ -168,16 +214,7 @@ async def synthesizer_node(state: GraphState) -> GraphState:
             heading=s["heading"],
             risk_level=s["risk_level"],
             description=s["description"],
-            citations=[
-                Citation(
-                    platform=Platform(c["platform"]),
-                    author_pseudonym=c["author_pseudonym"],
-                    excerpt=c["excerpt"],
-                    url=c["url"],
-                    upvotes=c.get("upvotes"),
-                )
-                for c in s.get("citations", [])
-            ],
+            citations=[_parse_citation(c) for c in s.get("citations", [])],
             recommended_action=s["recommended_action"],
         )
         for s in report_dict.get("sections", [])
@@ -187,6 +224,12 @@ async def synthesizer_node(state: GraphState) -> GraphState:
         title=report_dict["title"],
         summary=report_dict["summary"],
         sections=sections,
+        clarification_questions=state.get("clarification_assessment").clarification_questions
+        if state.get("clarification_assessment")
+        else [],
+        scope_note="; ".join(state.get("clarification_assessment").assumed_scope)
+        if state.get("clarification_assessment")
+        else "",
         sources_used=len(corpus.posts) + len(corpus.comments),
         generated_at=datetime.now(tz=UTC),
     )

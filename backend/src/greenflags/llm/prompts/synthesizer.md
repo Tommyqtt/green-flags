@@ -21,8 +21,13 @@ You produce structured "避雷" (pitfall avoidance) reports in Chinese.
 
 Respond ONLY with a valid JSON object — no markdown fences, no preamble.
 
+The final user-facing deliverable is generated later by the canonical Markdown
+renderer. Do not include Markdown layout, charts, or footnotes in the JSON
+response; keep citations structured so the renderer can build the report file.
+
 ## Version history
 
 | Version | Date       | Change |
 |---------|------------|--------|
+| v0.2    | 2026-06-19 | Clarified JSON-vs-Markdown renderer boundary |
 | v0.1    | 2026-05-25 | Initial |

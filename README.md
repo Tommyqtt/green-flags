@@ -27,7 +27,7 @@ Mainstream LLMs (ChatGPT, Perplexity) have weak coverage on Chinese UGC platform
 1. **Plans** — decomposes your query into semantic angles and Chinese search keywords
 2. **Searches** — crawls Xiaohongshu, Zhihu, and Tieba posts **and their comments** (the real signal)
 3. **Filters** — removes promotional / spam content via an LLM classifier
-4. **Synthesizes** — produces a structured report with verbatim citations and source links
+4. **Synthesizes** — produces a well-designed Markdown report with evidence stats, risk tables, verbatim citations, and source links
 5. **Reflects** — self-evaluates coverage and loops back if the report is incomplete
 
 ## Demo
@@ -46,9 +46,11 @@ User Query
    │
 [Filter] → removes ads / spam
    │
-[Synthesizer] → structured report with citations
+[Synthesizer] → structured report data
    │
-[Reflector] → sufficient? → END : loop back to Planner
+[Reflector] → sufficient? → loop back to Planner : render final
+   │
+[Markdown Renderer] → final .md report with stats, risk matrix, citations
 ```
 
 Full architecture doc: [`docs/architecture.md`](docs/architecture.md)
@@ -129,6 +131,15 @@ uv sync
 ```bash
 uv run python -m greenflags ask "我想避雷办理日本签证"
 ```
+
+To save the final report as a Markdown file:
+
+```bash
+uv run python -m greenflags ask "我想避雷办理日本签证" --output-md reports/jp-visa.md
+```
+
+Every delivered report is also audit-stored automatically under `REPORT_AUDIT_DIR`
+(`./data/reports` by default) as a Markdown file plus a JSON sidecar.
 
 ### 6. Run (Streamlit UI)
 

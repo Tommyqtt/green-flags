@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from uuid import uuid5, NAMESPACE_URL
+from uuid import NAMESPACE_URL, uuid5
 
 import structlog
 from qdrant_client import AsyncQdrantClient

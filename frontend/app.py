@@ -116,9 +116,25 @@ if run_btn and query:
                     # Update trace display
                     if etype == "agent_start":
                         agent = payload_data.get("name", "")
-                        icons = {"planner": "📋", "searcher": "🔍", "filter": "🧹", "synthesizer": "✍️", "reflector": "🪞"}
+                        icons = {
+                            "clarifier": "❓",
+                            "planner": "📋",
+                            "searcher": "🔍",
+                            "filter": "🧹",
+                            "synthesizer": "✍️",
+                            "reflector": "🪞",
+                        }
                         icon = icons.get(agent, "⚙️")
                         trace_lines.append(f"{icon} **{agent.capitalize()}** is running...")
+                        trace_container.markdown("\n\n".join(trace_lines))
+
+                    elif etype == "clarification":
+                        score = payload_data.get("specificity_score", 0)
+                        missing = payload_data.get("missing_dimensions", [])
+                        if missing:
+                            trace_lines.append(f"   → Specificity: {score:.2f}; missing: {', '.join(missing[:4])}")
+                        else:
+                            trace_lines.append(f"   → Specificity: {score:.2f}; enough context")
                         trace_container.markdown("\n\n".join(trace_lines))
 
                     elif etype == "plan":
@@ -153,31 +169,21 @@ if run_btn and query:
     if final_report:
         with report_container:
             st.divider()
-            st.header(final_report.get("title", "Report"))
-            st.info(final_report.get("summary", ""))
-
-            sections = final_report.get("sections", [])
-            for section in sections:
-                risk = section.get("risk_level", "medium")
-                risk_color = {"high": "🔴", "medium": "🟡", "low": "🟢"}.get(risk, "⚪")
-
-                with st.expander(f"{risk_color} {section.get('heading', '')} — {risk.upper()} RISK", expanded=risk == "high"):
-                    st.markdown(section.get("description", ""))
-                    st.markdown(f"**推荐操作**: {section.get('recommended_action', '')}")
-
-                    citations = section.get("citations", [])
-                    if citations:
-                        st.markdown("**原文引用**:")
-                        for cit in citations:
-                            platform_icons = {"xhs": "📕", "zhihu": "💙", "tieba": "🟦", "bilibili": "📺"}
-                            icon = platform_icons.get(cit.get("platform", ""), "💬")
-                            excerpt = cit.get("excerpt", "")
-                            url = cit.get("url", "#")
-                            author = cit.get("author_pseudonym", "匿名")
-                            upvotes = cit.get("upvotes")
-                            upvote_str = f" · 👍 {upvotes}" if upvotes else ""
-                            st.markdown(f"> {icon} *\"{excerpt}\"* — [{author}]({url}){upvote_str}")
-
-            st.caption(f"Based on {final_report.get('sources_used', 0)} sources")
+            markdown_report = final_report.get("markdown")
+            if markdown_report:
+                st.download_button(
+                    "Download Markdown report",
+                    data=markdown_report,
+                    file_name="green-flags-report.md",
+                    mime="text/markdown",
+                )
+                audit_path = final_report.get("audit", {}).get("markdown_path")
+                if audit_path:
+                    st.caption(f"Audit copy: {audit_path}")
+                st.markdown(markdown_report)
+            else:
+                st.header(final_report.get("title", "Report"))
+                st.info(final_report.get("summary", ""))
+                st.caption(f"Based on {final_report.get('sources_used', 0)} sources")
     else:
         st.warning("No report generated. Check backend logs.")

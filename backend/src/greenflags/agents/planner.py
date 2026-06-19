@@ -29,6 +29,10 @@ Given a user query about avoiding pitfalls related to a topic, generate 3-5 dist
 Each angle should have 2-4 Chinese keywords that users actually type on Xiaohongshu/Zhihu/Tieba —
 use colloquial terms like "避雷", "踩坑", "翻车", "血泪", "千万别", "后悔", "坑", etc.
 
+If clarification_context is provided, use it to turn broad or underspecified questions into search angles
+that expose situation-dependent pitfalls. Do not assume the user's missing profile details are true; search
+for the variants called out by the clarifier.
+
 If reflection_feedback is provided, focus on closing the identified gaps.
 
 Respond ONLY with a JSON object matching this schema (no markdown fences):
@@ -115,7 +119,22 @@ async def planner_node(state: GraphState) -> GraphState:
             f"Suggested additional keywords: {kw_str}"
         )
 
+    requested_platforms = state.get("requested_platforms")
     user_message = f"User query: {state['user_query']}"
+    if requested_platforms:
+        user_message += (
+            "\nRequested platforms from caller: "
+            f"{', '.join(requested_platforms)}. Preserve these platforms exactly in target_platforms."
+        )
+    clarification = state.get("clarification_assessment")
+    if clarification:
+        user_message += (
+            "\n\nClarification context:"
+            f"\n- is_specific_enough: {clarification.is_specific_enough}"
+            f"\n- missing_dimensions: {', '.join(clarification.missing_dimensions)}"
+            f"\n- assumed_scope: {'; '.join(clarification.assumed_scope)}"
+            f"\n- search_implications: {'; '.join(clarification.search_implications)}"
+        )
     if reflection_feedback:
         user_message += f"\n\nReflection feedback: {reflection_feedback}"
 
@@ -136,7 +155,7 @@ async def planner_node(state: GraphState) -> GraphState:
 
     plan = SearchPlan(
         refined_intent=plan_dict["refined_intent"],
-        target_platforms=_parse_target_platforms(plan_dict.get("target_platforms")),
+        target_platforms=_parse_target_platforms(requested_platforms or plan_dict.get("target_platforms")),
         keyword_groups=[KeywordGroup(**kg) for kg in plan_dict["keyword_groups"]],
         expected_post_count_per_platform=plan_dict.get("expected_post_count_per_platform", 20),
         expected_depth=_parse_expected_depth(plan_dict.get("expected_depth")),

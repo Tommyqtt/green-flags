@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 
 from greenflags.agents.planner import planner_node
-from greenflags.schemas import Platform
+from greenflags.schemas import ClarificationAssessment, ClarificationQuestion, Platform
 
 
 def _planner_state() -> dict:
@@ -119,6 +119,37 @@ async def test_planner_ignores_unsupported_platforms(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_planner_preserves_requested_platforms(monkeypatch):
+    class OmitsTiebaLLM:
+        async def ainvoke(self, _messages):
+            return type(
+                "Resp",
+                (),
+                {
+                    "content": (
+                        '{'
+                        '"refined_intent":"香港证券账户避雷",'
+                        '"target_platforms":["xhs","zhihu"],'
+                        '"keyword_groups":[{"angle":"开户被拒","keywords":["香港证券账户开户被拒"]}],'
+                        '"expected_post_count_per_platform":20,'
+                        '"expected_depth":"shallow",'
+                        '"topic_entities":["香港证券账户"],'
+                        '"pitfall_signals":["避雷","被拒"]'
+                        "}"
+                    )
+                },
+            )()
+
+    monkeypatch.setattr("greenflags.agents.planner.get_llm", lambda *_args, **_kwargs: OmitsTiebaLLM())
+
+    state = _planner_state()
+    state["requested_platforms"] = ["xhs", "zhihu", "tieba"]
+    result = await planner_node(state)
+
+    assert result["current_plan"].target_platforms == [Platform.XHS, Platform.ZHIHU, Platform.TIEBA]
+
+
+@pytest.mark.asyncio
 async def test_planner_normalizes_medium_expected_depth(monkeypatch):
     class MediumDepthLLM:
         async def ainvoke(self, _messages):
@@ -145,3 +176,56 @@ async def test_planner_normalizes_medium_expected_depth(monkeypatch):
     result = await planner_node(_planner_state())
 
     assert result["current_plan"].expected_depth == "deep"
+
+
+@pytest.mark.asyncio
+async def test_planner_uses_clarification_context(monkeypatch):
+    class CapturingLLM:
+        def __init__(self):
+            self.messages = []
+
+        async def ainvoke(self, messages):
+            self.messages = messages
+            return type(
+                "Resp",
+                (),
+                {
+                    "content": (
+                        "{"
+                        '"refined_intent":"日本旅游签证按身份差异避雷",'
+                        '"target_platforms":["xhs","zhihu"],'
+                        '"keyword_groups":[{"angle":"自由职业流水","keywords":["日本签证 自由职业 流水 避雷"]}],'
+                        '"expected_post_count_per_platform":20,'
+                        '"expected_depth":"shallow",'
+                        '"topic_entities":["日本签证"],'
+                        '"pitfall_signals":["避雷","拒签"]'
+                        "}"
+                    )
+                },
+            )()
+
+    llm = CapturingLLM()
+    monkeypatch.setattr("greenflags.agents.planner.get_llm", lambda *_args, **_kwargs: llm)
+
+    state = _planner_state()
+    state["clarification_assessment"] = ClarificationAssessment(
+        is_specific_enough=False,
+        specificity_score=0.35,
+        missing_dimensions=["职业/在读状态", "资金证明"],
+        clarification_questions=[
+            ClarificationQuestion(
+                field="occupation_finances",
+                question="你的职业/在读状态和资金证明是什么情况？",
+                why_it_matters="不同身份材料风险不同。",
+            )
+        ],
+        assumed_scope=["先按普通日本旅游签证检索"],
+        search_implications=["补充检索自由职业流水、在职证明、资金证明角度"],
+    )
+
+    result = await planner_node(state)
+    user_message = llm.messages[1]["content"]
+
+    assert "Clarification context" in user_message
+    assert "职业/在读状态" in user_message
+    assert result["current_plan"].keyword_groups[0].angle == "自由职业流水"

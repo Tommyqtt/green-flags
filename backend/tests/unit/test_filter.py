@@ -155,6 +155,40 @@ async def test_filter_node_accepts_classifier_label_alias(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_filter_node_normalizes_common_category_typos(monkeypatch):
+    class TypoLLM:
+        async def ainvoke(self, _messages):
+            return type(
+                "Resp",
+                (),
+                {
+                    "content": (
+                        '[{"item_id":"post:p1","category":"valualbe","confidence":0.92,'
+                        '"reason":"具体拒签经历"}]'
+                    )
+                },
+            )()
+
+    monkeypatch.setattr("greenflags.agents.filter.get_llm", lambda *_args, **_kwargs: TypoLLM())
+
+    post = Post(
+        platform=Platform.XHS,
+        post_id="p1",
+        title="日本签证避雷",
+        content="日本签证被拒，代办材料没有按领区要求准备，在职证明也有问题。",
+        author_pseudonym="用户A",
+        author_id_hash="hash-a",
+        url="https://example.com/p1",
+    )
+
+    result = await filter_node(_state_with_posts([post], _visa_plan()))
+    filtered = result["filtered_corpus"]
+
+    assert [p.post_id for p in filtered.posts] == ["p1"]
+    assert filtered.decisions[0].category == "valuable"
+
+
+@pytest.mark.asyncio
 async def test_filter_node_classifier_failure_retains_candidates(monkeypatch):
     class FailingLLM:
         async def ainvoke(self, _messages):

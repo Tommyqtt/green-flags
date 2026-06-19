@@ -39,6 +39,16 @@ settings = get_settings()
 
 BATCH_SIZE = 20
 MIN_POSTS_AFTER_FILTER = 4
+VALID_CATEGORIES = {"valuable", "promotional", "spam", "off_topic", "low_quality"}
+CATEGORY_ALIASES = {
+    "valualbe": "valuable",
+    "valueable": "valuable",
+    "valuable_content": "valuable",
+    "offtopic": "off_topic",
+    "off-topic": "off_topic",
+    "lowquality": "low_quality",
+    "low-quality": "low_quality",
+}
 
 MAKING_INTENT_TERMS = ("做", "制作", "自制", "烘焙", "甜品", "蛋糕")
 MAKING_PROCESS_TERMS = (
@@ -162,7 +172,25 @@ async def _classify_batch(llm, items: list[dict], intent_context: str) -> list[F
     for d in json.loads(raw, strict=False):
         if isinstance(d, dict) and "category" not in d and "label" in d:
             d = {**d, "category": d["label"]}
-        decisions.append(FilterDecision(**d))
+        if isinstance(d, dict) and "category" in d:
+            category = str(d["category"]).strip().lower()
+            d = {**d, "category": CATEGORY_ALIASES.get(category, category)}
+            if d["category"] not in VALID_CATEGORIES:
+                logger.warning("filter_category_unknown", item_id=d.get("item_id", "unknown"), category=d["category"])
+                d = {**d, "category": "low_quality", "reason": d.get("reason") or "unknown classifier category"}
+        try:
+            decisions.append(FilterDecision(**d))
+        except Exception as exc:
+            item_id = d.get("item_id", "unknown") if isinstance(d, dict) else "unknown"
+            logger.warning("filter_decision_invalid", item_id=item_id, error=str(exc))
+            decisions.append(
+                FilterDecision(
+                    item_id=item_id,
+                    category="low_quality",
+                    confidence=0.5,
+                    reason="invalid classifier category",
+                )
+            )
     return decisions
 
 

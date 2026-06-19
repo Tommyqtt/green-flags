@@ -64,6 +64,7 @@ class MCPClient:
                 "TERM": os.environ.get("TERM") or "xterm-256color",
                 "MEDIACRAWLER_MAX_KEYWORDS_PER_RUN": str(settings.mediacrawler_max_keywords_per_run),
                 "MEDIACRAWLER_MAX_POSTS_PER_KEYWORD": str(settings.mediacrawler_max_posts_per_keyword),
+                "MEDIACRAWLER_BROWSER_LAUNCH_TIMEOUT": str(settings.mediacrawler_browser_launch_timeout),
                 "MEDIACRAWLER_COMMENTS_DURING_SEARCH": (
                     "true" if settings.mediacrawler_comments_during_search else "false"
                 ),

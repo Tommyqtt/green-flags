@@ -57,13 +57,38 @@ curl http://localhost:8000/api/eval/status/{job_id}
 
 ## CI Integration (Phase 3+)
 
-A nightly GitHub Action runs eval on a frozen 10-query subset and posts results to README badge.
+A nightly GitHub Action runs eval on the frozen 10-query subset and uploads an
+`eval-results.json` artifact.
+
+Chosen scope guard: **option A, cached corpus fixtures**. CI loads
+`backend/src/greenflags/eval/fixtures/v1_ci.jsonl` and runs:
+
+```bash
+uv run python -m greenflags eval \
+  --dataset v1_ci \
+  --cached-fixtures v1_ci \
+  --out eval-results.json
+```
+
+This intentionally skips Planner, Searcher, MCP, MediaCrawler, and live browser
+login state. The CI job still exercises the downstream quality path
+(Filter → Embedder no-op for post-only fixtures → Synthesizer → Judge), so it can
+catch report-generation and scoring regressions without turning red because XHS
+or Zhihu crawling is unavailable.
+
+Local verification on 2026-06-13 wrote
+`data/eval/nightly-cached-v1-ci-results.json`:
+
+| Stage | Rows | Topic Coverage | Citation Density | Reflection Trigger Rate | Avg Latency |
+|---|---:|---:|---:|---:|---:|
+| `phase3-cached-ci` | 10/10 | 0.66 | 1.23 | 0% | 8.5s |
 
 ```yaml
-# .github/workflows/nightly-eval.yml (Phase 3)
+# .github/workflows/eval.yml
 on:
   schedule:
-    - cron: '0 2 * * *'  # 2am UTC daily
+    - cron: '0 18 * * *'  # 02:00 China Standard Time
+  workflow_dispatch:
 ```
 
 ## Baseline (Phase 1, no filter/reflector)

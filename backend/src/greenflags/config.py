@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")
 
     # ── LLM model routing ──────────────────────────────────────────────────────
+    llm_clarifier_model: str = "deepseek/deepseek-chat"
     llm_planner_model: str = "deepseek/deepseek-chat"
     llm_filter_model: str = "deepseek/deepseek-chat"
     # Swap to "anthropic/claude-3-5-sonnet-20241022" for demos
@@ -54,6 +55,7 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379"
     qdrant_url: str = "http://localhost:6333"
     sqlite_path: str = "./data/greenflags.db"
+    report_audit_dir: str = "./data/reports"
     embedding_model: str = "BAAI/bge-small-zh-v1.5"
     embedding_vector_size: int = 512
 
@@ -72,6 +74,8 @@ class Settings(BaseSettings):
     mediacrawler_max_keywords_per_run: int = 0
     # 0 = trust the planner; positive values cap each keyword's crawl/readback budget
     mediacrawler_max_posts_per_keyword: int = 0
+    # Keep broken CDP launches from dominating reflected multi-platform runs.
+    mediacrawler_browser_launch_timeout: int = 15
     # Keep search fast by default; enable only for deeper single-platform crawls.
     mediacrawler_comments_during_search: bool = False
     mediacrawler_max_comments_per_note: int = 20
