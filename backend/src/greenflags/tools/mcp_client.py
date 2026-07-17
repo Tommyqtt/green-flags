@@ -73,6 +73,7 @@ class MCPClient:
                 "MEDIACRAWLER_XHS_COOKIE": settings.mediacrawler_xhs_cookie,
                 "MEDIACRAWLER_ZHIHU_COOKIE": settings.mediacrawler_zhihu_cookie,
                 "MEDIACRAWLER_TIEBA_COOKIE": settings.mediacrawler_tieba_cookie,
+                "MEDIACRAWLER_WEIBO_COOKIE": settings.mediacrawler_weibo_cookie,
             },
         )
         self._transport_cm = stdio_client(params)
@@ -157,6 +158,7 @@ class MCPClient:
 
 # Module-level singleton (lazily connected)
 _client: MCPClient | None = None
+_client_use_lock = asyncio.Lock()
 
 
 def get_mcp_client() -> MCPClient:
@@ -164,6 +166,11 @@ def get_mcp_client() -> MCPClient:
     if _client is None:
         _client = MCPClient()
     return _client
+
+
+def mcp_client_use_lock() -> asyncio.Lock:
+    """Serialize access to the process-wide MCP stdio client."""
+    return _client_use_lock
 
 
 async def close_mcp_client() -> None:
