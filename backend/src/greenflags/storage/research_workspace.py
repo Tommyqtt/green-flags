@@ -1,0 +1,643 @@
+"""Local research workspace persistence.
+
+The workspace is intentionally lightweight: SQLite is the durable source for
+sessions, topics, chat turns, research runs, report artifacts, and short
+evidence excerpts. Full crawled text is not stored by default.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import aiosqlite
+import structlog
+
+from greenflags.config import get_settings
+from greenflags.schemas import (
+    EvidenceChunk,
+    FilteredCorpus,
+    RawCorpus,
+    Report,
+    SearchPlan,
+    WebCorpus,
+)
+
+logger = structlog.get_logger(__name__)
+
+
+@dataclass(frozen=True)
+class TopicHandle:
+    id: str
+    session_id: str
+    title: str
+
+
+@dataclass(frozen=True)
+class WorkspaceContext:
+    topic_id: str
+    summary: str
+    evidence_count: int
+    report_count: int
+
+
+def _now_iso() -> str:
+    return datetime.now(tz=UTC).isoformat()
+
+
+def _stable_id(*parts: str) -> str:
+    raw = "\x1f".join(parts)
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:24]
+
+
+def _json_dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True)
+
+
+def _short_title(query: str) -> str:
+    title = " ".join(query.strip().split())
+    return title[:48] or "未命名避雷主题"
+
+
+def _excerpt(value: str, max_chars: int) -> str:
+    text = " ".join((value or "").strip().split())
+    return text[:max_chars]
+
+
+class ResearchWorkspaceStore:
+    """SQLite-backed sessions/topics/evidence store for follow-up research."""
+
+    def __init__(self, db_path: str | Path | None = None) -> None:
+        settings = get_settings()
+        self.db_path = Path(db_path or settings.workspace_db_path)
+        self.max_excerpt_chars = settings.workspace_evidence_excerpt_chars
+        self.retention = settings.workspace_evidence_retention
+
+    async def init(self) -> None:
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.executescript(
+                """
+                PRAGMA journal_mode=WAL;
+
+                CREATE TABLE IF NOT EXISTS sessions (
+                    id TEXT PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS topics (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    current_intent TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    FOREIGN KEY(session_id) REFERENCES sessions(id)
+                );
+
+                CREATE TABLE IF NOT EXISTS messages (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    topic_id TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    FOREIGN KEY(session_id) REFERENCES sessions(id),
+                    FOREIGN KEY(topic_id) REFERENCES topics(id)
+                );
+
+                CREATE TABLE IF NOT EXISTS runs (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    topic_id TEXT NOT NULL,
+                    query TEXT NOT NULL,
+                    mode TEXT NOT NULL,
+                    platforms_json TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    plan_json TEXT,
+                    report_json TEXT,
+                    audit_json TEXT,
+                    created_at TEXT NOT NULL,
+                    completed_at TEXT,
+                    FOREIGN KEY(session_id) REFERENCES sessions(id),
+                    FOREIGN KEY(topic_id) REFERENCES topics(id)
+                );
+
+                CREATE TABLE IF NOT EXISTS evidence_items (
+                    id TEXT PRIMARY KEY,
+                    session_id TEXT NOT NULL,
+                    topic_id TEXT NOT NULL,
+                    run_id TEXT NOT NULL,
+                    item_type TEXT NOT NULL,
+                    platform TEXT NOT NULL,
+                    source_id TEXT NOT NULL,
+                    parent_source_id TEXT,
+                    url TEXT NOT NULL DEFAULT '',
+                    author_pseudonym TEXT NOT NULL DEFAULT '',
+                    excerpt TEXT NOT NULL DEFAULT '',
+                    content_hash TEXT NOT NULL,
+                    upvotes INTEGER,
+                    source_created_at TEXT,
+                    observed_at TEXT NOT NULL,
+                    metadata_json TEXT NOT NULL DEFAULT '{}',
+                    FOREIGN KEY(session_id) REFERENCES sessions(id),
+                    FOREIGN KEY(topic_id) REFERENCES topics(id),
+                    FOREIGN KEY(run_id) REFERENCES runs(id)
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_messages_topic_created
+                    ON messages(topic_id, created_at);
+                CREATE INDEX IF NOT EXISTS idx_runs_topic_created
+                    ON runs(topic_id, created_at);
+                CREATE INDEX IF NOT EXISTS idx_evidence_topic_observed
+                    ON evidence_items(topic_id, observed_at);
+                """
+            )
+            await db.commit()
+
+    async def ensure_topic(
+        self,
+        *,
+        session_id: str,
+        query: str,
+        topic_id: str | None = None,
+    ) -> TopicHandle:
+        await self.init()
+        now = _now_iso()
+        title = _short_title(query)
+        resolved_topic_id = topic_id or _stable_id("topic", session_id, title)
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute(
+                """
+                INSERT INTO sessions(id, title, created_at, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET updated_at=excluded.updated_at
+                """,
+                (session_id, title, now, now),
+            )
+            await db.execute(
+                """
+                INSERT INTO topics(id, session_id, title, current_intent, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    current_intent=excluded.current_intent,
+                    updated_at=excluded.updated_at
+                """,
+                (resolved_topic_id, session_id, title, query, now, now),
+            )
+            await db.commit()
+        return TopicHandle(id=resolved_topic_id, session_id=session_id, title=title)
+
+    async def record_message(
+        self,
+        *,
+        session_id: str,
+        topic_id: str,
+        role: str,
+        content: str,
+    ) -> None:
+        now = _now_iso()
+        message_id = _stable_id("message", session_id, topic_id, role, now, content)
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute(
+                """
+                INSERT OR IGNORE INTO messages(id, session_id, topic_id, role, content, created_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (message_id, session_id, topic_id, role, content, now),
+            )
+            await db.commit()
+
+    async def create_run(
+        self,
+        *,
+        session_id: str,
+        topic_id: str,
+        query: str,
+        platforms: list[str],
+        mode: str,
+    ) -> str:
+        now = _now_iso()
+        run_id = _stable_id("run", session_id, topic_id, now, query)
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute(
+                """
+                INSERT INTO runs(
+                    id, session_id, topic_id, query, mode, platforms_json,
+                    status, created_at
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (run_id, session_id, topic_id, query, mode, _json_dumps(platforms), "running", now),
+            )
+            await db.commit()
+        return run_id
+
+    async def save_plan(self, *, run_id: str, plan: SearchPlan | None) -> None:
+        if plan is None:
+            return
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute(
+                "UPDATE runs SET plan_json=? WHERE id=?",
+                (_json_dumps(plan.model_dump(mode="json")), run_id),
+            )
+            await db.commit()
+
+    async def save_corpus(
+        self,
+        *,
+        session_id: str,
+        topic_id: str,
+        run_id: str,
+        raw_corpus: RawCorpus | None,
+        filtered_corpus: FilteredCorpus | None,
+        web_corpus: WebCorpus | None,
+    ) -> int:
+        corpus = filtered_corpus
+        if corpus is None and raw_corpus is not None:
+            posts = raw_corpus.posts
+            comments = raw_corpus.comments
+        elif corpus is not None:
+            posts = corpus.posts
+            comments = corpus.comments
+        else:
+            posts = []
+            comments = []
+
+        rows: list[tuple[Any, ...]] = []
+        observed_at = _now_iso()
+
+        def retained_excerpt(value: str) -> str:
+            if self.retention == "metadata":
+                return ""
+            return _excerpt(value, self.max_excerpt_chars)
+
+        for post in posts:
+            content_hash = hashlib.sha256(post.content.encode("utf-8")).hexdigest()
+            evidence_id = _stable_id("post", topic_id, post.platform.value, post.post_id)
+            rows.append(
+                (
+                    evidence_id,
+                    session_id,
+                    topic_id,
+                    run_id,
+                    "post",
+                    post.platform.value,
+                    post.post_id,
+                    None,
+                    post.url,
+                    post.author_pseudonym,
+                    retained_excerpt(post.content or post.title),
+                    content_hash,
+                    post.upvotes,
+                    post.created_at.isoformat() if post.created_at else None,
+                    observed_at,
+                    _json_dumps({"comment_count": post.comment_count, "images": post.images[:3]}),
+                )
+            )
+        for comment in comments:
+            content_hash = hashlib.sha256(comment.content.encode("utf-8")).hexdigest()
+            evidence_id = _stable_id("comment", topic_id, comment.platform.value, comment.comment_id)
+            rows.append(
+                (
+                    evidence_id,
+                    session_id,
+                    topic_id,
+                    run_id,
+                    "comment",
+                    comment.platform.value,
+                    comment.comment_id,
+                    comment.parent_post_id,
+                    "",
+                    comment.author_pseudonym,
+                    retained_excerpt(comment.content),
+                    content_hash,
+                    comment.upvotes,
+                    comment.created_at.isoformat() if comment.created_at else None,
+                    observed_at,
+                    _json_dumps({"parent_comment_id": comment.parent_comment_id}),
+                )
+            )
+
+        if web_corpus is not None:
+            for doc in web_corpus.documents:
+                content_hash = hashlib.sha256(doc.content.encode("utf-8")).hexdigest()
+                evidence_id = _stable_id("web", topic_id, doc.url)
+                rows.append(
+                    (
+                        evidence_id,
+                        session_id,
+                        topic_id,
+                        run_id,
+                        "web",
+                        "web",
+                        doc.url,
+                        None,
+                        doc.url,
+                        doc.source_name,
+                        retained_excerpt(doc.content or doc.snippet),
+                        content_hash,
+                        None,
+                        doc.published_at.isoformat() if doc.published_at else None,
+                        observed_at,
+                        _json_dumps(
+                            {
+                                "title": doc.title,
+                                "source_type": doc.source_type.value,
+                                "trust_score": doc.trust_score,
+                            }
+                        ),
+                    )
+                )
+
+        if not rows:
+            return 0
+
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.executemany(
+                """
+                INSERT OR REPLACE INTO evidence_items(
+                    id, session_id, topic_id, run_id, item_type, platform, source_id,
+                    parent_source_id, url, author_pseudonym, excerpt, content_hash,
+                    upvotes, source_created_at, observed_at, metadata_json
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                rows,
+            )
+            await db.commit()
+        return len(rows)
+
+    async def complete_run(
+        self,
+        *,
+        run_id: str,
+        report: Report | dict[str, Any] | None,
+        audit: dict[str, Any] | None = None,
+        status: str = "completed",
+    ) -> None:
+        report_json = None
+        if isinstance(report, Report):
+            report_json = _json_dumps(report.model_dump(mode="json"))
+        elif report is not None:
+            report_json = _json_dumps(report)
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute(
+                """
+                UPDATE runs
+                SET status=?, report_json=?, audit_json=?, completed_at=?
+                WHERE id=?
+                """,
+                (status, report_json, _json_dumps(audit or {}), _now_iso(), run_id),
+            )
+            await db.commit()
+
+    async def build_context(self, *, topic_id: str, limit: int = 12) -> WorkspaceContext:
+        async with aiosqlite.connect(self.db_path) as db:
+            evidence_rows = await db.execute_fetchall(
+                """
+                SELECT item_type, platform, author_pseudonym, excerpt, url, observed_at
+                FROM evidence_items
+                WHERE topic_id=? AND excerpt != ''
+                ORDER BY observed_at DESC
+                LIMIT ?
+                """,
+                (topic_id, limit),
+            )
+            report_rows = await db.execute_fetchall(
+                """
+                SELECT report_json
+                FROM runs
+                WHERE topic_id=? AND report_json IS NOT NULL
+                ORDER BY completed_at DESC
+                LIMIT 3
+                """,
+                (topic_id,),
+            )
+
+        lines: list[str] = []
+        for raw_report, in report_rows:
+            try:
+                report = json.loads(raw_report)
+            except json.JSONDecodeError:
+                continue
+            title = report.get("title") or "Untitled report"
+            summary = report.get("summary") or ""
+            lines.append(f"[PRIOR_REPORT] {title}: {_excerpt(summary, 220)}")
+
+        for item_type, platform, author, excerpt, url, _observed_at in evidence_rows:
+            label = f"{item_type}:{platform}"
+            who = author or "unknown"
+            suffix = f" ({url})" if url else ""
+            lines.append(f"[PRIOR_EVIDENCE:{label}] {who}: {excerpt}{suffix}")
+
+        return WorkspaceContext(
+            topic_id=topic_id,
+            summary="\n".join(lines),
+            evidence_count=len(evidence_rows),
+            report_count=len(report_rows),
+        )
+
+    async def list_sessions(self, *, limit: int = 50) -> list[dict[str, Any]]:
+        """Return session summaries for the sidebar history rail, newest first."""
+
+        await self.init()
+        async with aiosqlite.connect(self.db_path) as db:
+            rows = await db.execute_fetchall(
+                """
+                SELECT
+                    s.id,
+                    s.title,
+                    s.created_at,
+                    s.updated_at,
+                    (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id),
+                    (
+                        SELECT content FROM messages m
+                        WHERE m.session_id = s.id AND m.role = 'user'
+                        ORDER BY m.created_at ASC LIMIT 1
+                    ),
+                    (
+                        SELECT topic_id FROM messages m
+                        WHERE m.session_id = s.id
+                        ORDER BY m.created_at DESC LIMIT 1
+                    )
+                FROM sessions s
+                ORDER BY s.updated_at DESC
+                LIMIT ?
+                """,
+                (limit,),
+            )
+
+        sessions: list[dict[str, Any]] = []
+        for session_id, title, created_at, updated_at, message_count, first_user, topic_id in rows:
+            if not message_count:
+                continue
+            sessions.append(
+                {
+                    "session_id": session_id,
+                    "title": (first_user or title or "未命名避雷主题").strip()[:60],
+                    "created_at": created_at,
+                    "updated_at": updated_at,
+                    "message_count": message_count,
+                    "topic_id": topic_id,
+                }
+            )
+        return sessions
+
+    async def get_session_detail(self, session_id: str) -> dict[str, Any] | None:
+        """Return the ordered message transcript for one session, or None."""
+
+        await self.init()
+        async with aiosqlite.connect(self.db_path) as db:
+            session_rows = await db.execute_fetchall(
+                "SELECT id, title, created_at, updated_at FROM sessions WHERE id = ?",
+                (session_id,),
+            )
+            if not session_rows:
+                return None
+            message_rows = await db.execute_fetchall(
+                """
+                SELECT role, content, created_at, topic_id
+                FROM messages
+                WHERE session_id = ?
+                ORDER BY created_at ASC
+                """,
+                (session_id,),
+            )
+
+        _sid, title, created_at, updated_at = session_rows[0]
+        messages = [
+            {
+                "role": role,
+                "content": content,
+                "created_at": created_at,
+                "topic_id": topic_id,
+            }
+            for role, content, created_at, topic_id in message_rows
+        ]
+        topic_id = messages[-1]["topic_id"] if messages else None
+        return {
+            "session_id": session_id,
+            "title": title,
+            "created_at": created_at,
+            "updated_at": updated_at,
+            "topic_id": topic_id,
+            "messages": messages,
+        }
+
+    async def delete_session(self, session_id: str) -> list[str] | None:
+        """Delete a session and return topic ids for vector-memory cleanup."""
+
+        await self.init()
+        async with aiosqlite.connect(self.db_path) as db:
+            session_rows = await db.execute_fetchall(
+                "SELECT id FROM sessions WHERE id = ?",
+                (session_id,),
+            )
+            if not session_rows:
+                return None
+            topic_rows = await db.execute_fetchall(
+                "SELECT id FROM topics WHERE session_id = ?",
+                (session_id,),
+            )
+            topic_ids = [str(row[0]) for row in topic_rows]
+            await db.execute("BEGIN")
+            await db.execute("DELETE FROM evidence_items WHERE session_id = ?", (session_id,))
+            await db.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+            await db.execute("DELETE FROM runs WHERE session_id = ?", (session_id,))
+            await db.execute("DELETE FROM topics WHERE session_id = ?", (session_id,))
+            await db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+            await db.commit()
+        return topic_ids
+
+    async def list_evidence_chunks(
+        self,
+        *,
+        topic_id: str,
+        run_id: str | None = None,
+        limit: int = 200,
+    ) -> list[EvidenceChunk]:
+        """Return stored evidence excerpts as typed chunks for semantic indexing."""
+
+        await self.init()
+        where = "topic_id=? AND excerpt != ''"
+        params: list[Any] = [topic_id]
+        if run_id:
+            where += " AND run_id=?"
+            params.append(run_id)
+        params.append(limit)
+
+        async with aiosqlite.connect(self.db_path) as db:
+            rows = await db.execute_fetchall(
+                f"""
+                SELECT
+                    id, session_id, topic_id, run_id, item_type, platform, url,
+                    author_pseudonym, excerpt, observed_at, metadata_json
+                FROM evidence_items
+                WHERE {where}
+                ORDER BY observed_at DESC
+                LIMIT ?
+                """,
+                tuple(params),
+            )
+
+        chunks: list[EvidenceChunk] = []
+        for (
+            evidence_id,
+            session_id,
+            row_topic_id,
+            row_run_id,
+            item_type,
+            platform,
+            url,
+            author,
+            excerpt,
+            observed_at,
+            metadata_raw,
+        ) in rows:
+            metadata = _loads_object(metadata_raw)
+            source_type = "official_web" if item_type == "web_document" else "ugc"
+            trust_score = float(metadata.get("trust_score", 0.5) or 0.5)
+            chunks.append(
+                EvidenceChunk(
+                    chunk_id=evidence_id,
+                    text=excerpt,
+                    source_type=source_type,
+                    platform=platform,
+                    url=url,
+                    author_pseudonym=author,
+                    title=str(metadata.get("title") or ""),
+                    session_id=session_id,
+                    topic_id=row_topic_id,
+                    run_id=row_run_id,
+                    trust_score=trust_score,
+                    observed_at=_parse_dt(observed_at),
+                    metadata=metadata,
+                )
+            )
+        return chunks
+
+
+def _loads_object(raw: str | None) -> dict[str, Any]:
+    if not raw:
+        return {}
+    try:
+        value = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    return value if isinstance(value, dict) else {}
+
+
+def _parse_dt(raw: str | None) -> datetime | None:
+    if not raw:
+        return None
+    try:
+        return datetime.fromisoformat(raw)
+    except ValueError:
+        return None
