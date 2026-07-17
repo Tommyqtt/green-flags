@@ -15,6 +15,8 @@ Compatible with Claude Desktop, Cursor, Cline, and any MCP-compliant client.
 | `get_post_detail` | Fetch full content of a specific post |
 | `get_comments` | Fetch comments for a post (highest-value data) |
 | `health_check` | Check which platforms are available |
+| `check_auth` | Actively validate one platform session without prompting |
+| `login_qrcode` | Open an explicit QR login and validate the saved session |
 
 ## Claude Desktop Setup
 

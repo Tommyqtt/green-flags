@@ -20,8 +20,10 @@ import sys
 import structlog
 from fastmcp import FastMCP
 
+from media_crawler_mcp.tools.auth import register_auth_tools
 from media_crawler_mcp.tools.bilibili import register_bilibili_tools
 from media_crawler_mcp.tools.tieba import register_tieba_tools
+from media_crawler_mcp.tools.weibo import register_weibo_tools
 from media_crawler_mcp.tools.xhs import register_xhs_tools
 from media_crawler_mcp.tools.zhihu import register_zhihu_tools
 
@@ -31,7 +33,7 @@ def _configure_stdio_logging() -> None:
     structlog.configure(
         processors=[
             structlog.processors.add_log_level,
-            structlog.processors.TimeStamper(fmt="iso"),
+            structlog.processors.TimeStamper(fmt="%Y-%m-%d %H:%M:%S", utc=False),
             structlog.dev.ConsoleRenderer(),
         ],
         logger_factory=structlog.PrintLoggerFactory(file=sys.stderr),
@@ -51,10 +53,40 @@ mcp = FastMCP(
 )
 
 # Register all platform tools
+register_auth_tools(mcp)
 register_xhs_tools(mcp)
 register_zhihu_tools(mcp)
 register_tieba_tools(mcp)
+register_weibo_tools(mcp)
 register_bilibili_tools(mcp)
+
+
+@mcp.tool()
+async def prefetch_comments(
+    platform: str,
+    post_ids: list[str],
+    limit: int = 50,
+) -> dict:
+    """Warm the comment cache for multiple posts in a single browser session.
+
+    Call this once with all post IDs before calling get_comments individually.
+    This collapses N browser launches into 1, dramatically reducing crawl time
+    for Zhihu, Tieba, and Weibo.
+
+    Args:
+        platform: "xhs", "zhihu", "tieba", or "weibo"
+        post_ids: List of post IDs to prefetch comments for
+        limit: Max comments per post
+
+    Returns:
+        {"platform": ..., "prefetched": <number of comment rows now cached>}
+    """
+    from media_crawler_mcp.adapters.mediacrawler_adapter import get_adapter
+
+    adapter = get_adapter()
+    count = await adapter.prefetch_comments(platform, post_ids, limit=limit)
+    logger.info("prefetch_comments_done", platform=platform, posts=len(post_ids), prefetched=count)
+    return {"platform": platform, "prefetched": count}
 
 
 @mcp.tool()
@@ -71,15 +103,25 @@ async def health_check() -> dict:
 
     adapter = get_adapter()
     statuses: dict[str, str] = {}
+    auth: dict[str, dict] = {}
 
-    for platform in ["xhs", "zhihu", "tieba", "bilibili"]:
+    for platform in ["xhs", "zhihu", "tieba", "weibo", "bilibili"]:
         try:
+            detail = await adapter.check_auth(platform, active=False)
+            auth[platform] = detail
             statuses[platform] = adapter.platform_status(platform)
         except Exception as exc:
             statuses[platform] = f"error: {exc}"
+            auth[platform] = {
+                "platform": platform,
+                "status": "probe_failed",
+                "active": False,
+                "credential_source": "none",
+                "message": str(exc),
+            }
 
     overall = "ok" if any(s == "ok" for s in statuses.values()) else "degraded"
-    return {"status": overall, "platforms": statuses}
+    return {"status": overall, "platforms": statuses, "auth": auth}
 
 
 def main() -> None:

@@ -254,6 +254,31 @@ def test_sanitize_post_zhihu_field_mapping():
     assert len(post["author_id_hash"]) == 64
 
 
+def test_sanitize_post_weibo_field_mapping():
+    """Weibo jsonl rows use content/comments_count and MediaCrawler note_id."""
+    raw = {
+        "note_id": "wb001",
+        "content": "日本签证避雷：材料一定要真实，代办说包过很危险。",
+        "note_url": "https://m.weibo.cn/detail/123456",
+        "nickname": "微博用户A",
+        "user_id": "uid_wb_001",
+        "liked_count": "31",
+        "comments_count": "12",
+        "create_date_time": "2026-06-01 12:00:00",
+        "source_keyword": "日本签证避雷",
+    }
+    post = _sanitize_post(raw, "weibo")
+    assert post["platform"] == "weibo"
+    assert post["post_id"] == "wb001"
+    assert post["title"].startswith("日本签证避雷")
+    assert post["content"] == raw["content"]
+    assert post["author_pseudonym"] == "微博用户A"
+    assert post["upvotes"] == "31"
+    assert post["comment_count"] == "12"
+    assert post["url"] == "https://m.weibo.cn/detail/123456"
+    assert len(post["author_id_hash"]) == 64
+
+
 @pytest.mark.asyncio
 async def test_adapter_search_zhihu_wired(monkeypatch):
     from media_crawler_mcp.adapters.mediacrawler_adapter import get_adapter
@@ -292,6 +317,44 @@ async def test_adapter_search_zhihu_wired(monkeypatch):
     assert results[0]["platform"] == "zhihu"
 
 
+@pytest.mark.asyncio
+async def test_adapter_search_weibo_wired(monkeypatch):
+    from media_crawler_mcp.adapters.mediacrawler_adapter import get_adapter
+
+    raw_posts = [
+        {
+            "note_id": "wb001",
+            "content": "微博签证避雷经验",
+            "note_url": "https://m.weibo.cn/detail/1",
+            "nickname": "微博用户",
+            "user_id": "uid_wb",
+            "liked_count": "5",
+            "comments_count": "2",
+            "source_keyword": "日本签证避雷",
+        }
+    ]
+
+    async def fake_run(*_args, **_kwargs) -> None:
+        return None
+
+    adapter = get_adapter()
+    monkeypatch.setattr(
+        "media_crawler_mcp.adapters.mediacrawler_adapter._run_weibo_crawler_unlocked",
+        fake_run,
+    )
+    monkeypatch.setattr(
+        "media_crawler_mcp.adapters.mediacrawler_adapter._read_weibo_jsonl",
+        lambda keywords, limit, **_kwargs: raw_posts[:limit],
+    )
+    monkeypatch.setattr("media_crawler_mcp.adapters.mediacrawler_adapter._RATE_LIMIT_DELAY", 0)
+
+    results = await adapter.search("weibo", "日本签证避雷", limit=1)
+    assert len(results) == 1
+    assert results[0]["post_id"] == "wb001"
+    assert results[0]["content"] == "微博签证避雷经验"
+    assert results[0]["platform"] == "weibo"
+
+
 def test_sanitize_comment_maps_like_count():
     raw = {
         "comment_id": "cmt001",
@@ -310,10 +373,99 @@ def test_sanitize_comment_maps_like_count():
 
 
 def test_sanitize_comment_missing_user():
-    raw = {"comment_id": "c2", "content": "内容"}
+    raw = {"comment_id": "c2", "content": "内容", "like_count": 0}
     c = _sanitize_comment(raw, "xhs", "p1")
     assert c["author_pseudonym"] == "匿名"
-    assert c["upvotes"] is None
+    assert c["upvotes"] == 0
+
+
+@pytest.mark.parametrize(
+    ("platform", "raw", "expected"),
+    [
+        (
+            "zhihu",
+            {
+                "comment_id": "zh-c1",
+                "content_id": "zh001",
+                "content": "流水和在职证明要对齐",
+                "user_nickname": "知乎用户",
+                "like_count": 9,
+                "publish_time": 1710000000,
+            },
+            {"parent_post_id": "zh001", "author_pseudonym": "知乎用户", "upvotes": 9},
+        ),
+        (
+            "tieba",
+            {
+                "comment_id": "tb-c1",
+                "note_id": "tb001",
+                "content": "二楼补充了领区差异",
+                "user_nickname": "贴吧用户",
+                "like_count": 3,
+                "publish_time": "2026-06-19",
+            },
+            {"parent_post_id": "tb001", "author_pseudonym": "贴吧用户", "upvotes": 3},
+        ),
+        (
+            "weibo",
+            {
+                "comment_id": "wb-c1",
+                "note_id": "wb001",
+                "content": "评论里有人说被要求补流水",
+                "nickname": "微博用户",
+                "comment_like_count": "12",
+                "create_date_time": "2026-06-19 12:00:00",
+            },
+            {"parent_post_id": "wb001", "author_pseudonym": "微博用户", "upvotes": "12"},
+        ),
+    ],
+)
+def test_sanitize_comment_platform_field_mapping(platform, raw, expected):
+    c = _sanitize_comment(raw, platform, "fallback-post-id")
+    assert c["platform"] == platform
+    assert c["parent_post_id"] == expected["parent_post_id"]
+    assert c["author_pseudonym"] == expected["author_pseudonym"]
+    assert c["upvotes"] == expected["upvotes"]
+
+
+@pytest.mark.parametrize(
+    ("platform", "post_id", "row"),
+    [
+        ("zhihu", "zh001", {"content_id": "zh001", "comment_id": "c1", "content": "知乎评论"}),
+        ("tieba", "tb001", {"note_id": "tb001", "comment_id": "c1", "content": "贴吧评论"}),
+        ("weibo", "wb001", {"note_id": "wb001", "comment_id": "c1", "content": "微博评论"}),
+    ],
+)
+def test_read_platform_comments_from_detail_jsonl(monkeypatch, tmp_path, platform, post_id, row):
+    """Non-XHS platforms use detail_comments_*.jsonl with platform-specific parent ids."""
+    import media_crawler_mcp.adapters.mediacrawler_adapter as adapter_mod
+
+    jsonl_dir = tmp_path / "data" / platform / "jsonl"
+    jsonl_dir.mkdir(parents=True)
+    detail_file = jsonl_dir / "detail_comments_2026-06-19.jsonl"
+    detail_file.write_text(json.dumps(row, ensure_ascii=False) + "\n", encoding="utf-8")
+    monkeypatch.setattr(adapter_mod, "_MC_PATH", tmp_path)
+
+    rows = adapter_mod._read_platform_comments_jsonl(platform, post_id, 10)
+    assert rows == [row]
+
+
+def test_lookup_zhihu_content_url_from_search_jsonl(monkeypatch, tmp_path):
+    import media_crawler_mcp.adapters.mediacrawler_adapter as adapter_mod
+
+    jsonl_dir = tmp_path / "data" / "zhihu" / "jsonl"
+    jsonl_dir.mkdir(parents=True)
+    row = {
+        "content_id": "2047314966680806569",
+        "content_url": "https://www.zhihu.com/question/1899032110699880732/answer/2047314966680806569",
+    }
+    (jsonl_dir / "search_contents_2026-06-19.jsonl").write_text(
+        json.dumps(row, ensure_ascii=False) + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(adapter_mod, "_MC_PATH", tmp_path)
+
+    assert adapter_mod._lookup_zhihu_content_url("2047314966680806569") == row["content_url"]
 
 
 def test_read_xhs_comments_from_detail_jsonl(monkeypatch, tmp_path):
@@ -430,6 +582,106 @@ async def test_get_comments_no_token_returns_empty(monkeypatch):
     assert result == []
 
 
+@pytest.mark.parametrize(
+    ("platform", "post_id", "lookup_post_id", "configure_name", "runner_name"),
+    [
+        (
+            "zhihu",
+            "zh001",
+            "zh001",
+            "_configure_zhihu_detail",
+            "_run_zhihu_crawler_unlocked",
+        ),
+        ("tieba", "tb001", "tb001", "_configure_tieba_detail", "_run_tieba_crawler_unlocked"),
+        ("weibo", "wb001", "wb001", "_configure_weibo_detail", "_run_weibo_crawler_unlocked"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_ensure_platform_comments_cache_miss_runs_detail(
+    monkeypatch,
+    platform,
+    post_id,
+    lookup_post_id,
+    configure_name,
+    runner_name,
+):
+    import media_crawler_mcp.adapters.mediacrawler_adapter as adapter_mod
+
+    read_calls: list[dict | None] = []
+    configure_calls: list[tuple] = []
+    run_calls: list[str] = []
+    crawled_rows = [
+        {
+            "comment_id": f"{platform}-c1",
+            "content_id" if platform == "zhihu" else "note_id": lookup_post_id,
+            "content": "评论内容",
+        }
+    ]
+
+    def fake_read(read_platform, read_post_id, limit, *, since_line_by_path=None):
+        assert read_platform == platform
+        assert read_post_id == lookup_post_id
+        read_calls.append(since_line_by_path)
+        return crawled_rows[:limit] if since_line_by_path is not None else []
+
+    def fake_config(*args, **kwargs):
+        configure_calls.append((args, kwargs))
+
+    async def fake_run(phase: str):
+        run_calls.append(phase)
+
+    monkeypatch.setattr(adapter_mod, "_read_platform_comments_jsonl", fake_read)
+    monkeypatch.setattr(adapter_mod, "_comment_jsonl_paths", lambda _platform: [])
+    monkeypatch.setattr(adapter_mod, "_jsonl_line_count", lambda _path: 0)
+    monkeypatch.setattr(adapter_mod, configure_name, fake_config)
+    monkeypatch.setattr(adapter_mod, runner_name, fake_run)
+    monkeypatch.setattr(
+        adapter_mod,
+        "_lookup_zhihu_content_url",
+        lambda _post_id: "https://www.zhihu.com/question/1/answer/zh001",
+    )
+
+    rows = await adapter_mod._ensure_platform_comments_cached(platform, post_id, limit=3)
+    assert rows == crawled_rows
+    assert len(configure_calls) == 1
+    assert len(run_calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("platform", "row", "expected_upvotes"),
+    [
+        ("zhihu", {"comment_id": "c1", "content_id": "p1", "content": "知乎评论", "like_count": 2}, 2),
+        ("tieba", {"comment_id": "c1", "note_id": "p1", "content": "贴吧评论", "like_count": 3}, 3),
+        (
+            "weibo",
+            {"comment_id": "c1", "note_id": "p1", "content": "微博评论", "comment_like_count": "4"},
+            "4",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_get_comments_non_xhs_uses_platform_prefetch(monkeypatch, platform, row, expected_upvotes):
+    from media_crawler_mcp.adapters.mediacrawler_adapter import get_adapter
+
+    calls: list[tuple[str, str, int]] = []
+
+    async def fake_ensure(read_platform, post_id, limit):
+        calls.append((read_platform, post_id, limit))
+        return [row]
+
+    monkeypatch.setattr(
+        "media_crawler_mcp.adapters.mediacrawler_adapter._ensure_platform_comments_cached",
+        fake_ensure,
+    )
+    monkeypatch.setattr("media_crawler_mcp.adapters.mediacrawler_adapter._RATE_LIMIT_DELAY", 0)
+
+    adapter = get_adapter()
+    comments = await adapter.get_comments(platform, "p1", limit=5)
+    assert calls == [(platform, "p1", 5)]
+    assert len(comments) == 1
+    assert comments[0]["upvotes"] == expected_upvotes
+
+
 # ── Health check ──────────────────────────────────────────────────────────────
 
 def test_platform_status_stub_for_bilibili():
@@ -471,6 +723,19 @@ def test_platform_status_wired_with_saved_session(monkeypatch, tmp_path):
     assert adapter.platform_status("xhs") == "ok"
 
 
+def test_platform_status_weibo_with_wb_saved_session(monkeypatch, tmp_path):
+    """Weibo uses public key 'weibo' but MediaCrawler may store browser data under 'wb'."""
+    import media_crawler_mcp.adapters.mediacrawler_adapter as mod
+
+    cookies_file = tmp_path / "browser_data" / "cdp_wb_user_data_dir" / "Default" / "Cookies"
+    cookies_file.parent.mkdir(parents=True)
+    cookies_file.write_bytes(b"sqlite-cookie-data")
+    monkeypatch.setattr(mod, "_MC_PATH", tmp_path)
+    monkeypatch.delenv("MEDIACRAWLER_WEIBO_COOKIE", raising=False)
+    adapter = get_adapter()
+    assert adapter.platform_status("weibo") == "ok"
+
+
 @pytest.mark.asyncio
 async def test_health_check_structure():
     """health_check returns all four platforms and a top-level status."""
@@ -478,6 +743,185 @@ async def test_health_check_structure():
 
     result = await health_check()
     assert "status" in result
-    assert set(result["platforms"].keys()) == {"xhs", "zhihu", "tieba", "bilibili"}
+    assert set(result["platforms"].keys()) == {"xhs", "zhihu", "tieba", "weibo", "bilibili"}
     assert result["platforms"]["bilibili"] == "stub"
+    assert result["auth"]["bilibili"]["status"] == "stub"
     assert result["status"] in ("ok", "degraded")
+
+
+@pytest.mark.asyncio
+async def test_effective_auth_cookie_prefers_session_export(monkeypatch, tmp_path):
+    import media_crawler_mcp.adapters.mediacrawler_adapter as mod
+
+    auth_dir = tmp_path / "data" / "auth"
+    auth_dir.mkdir(parents=True)
+    session_file = auth_dir / "xhs_session.cookie"
+    session_file.write_text("web_session=fresh", encoding="utf-8")
+
+    monkeypatch.setattr(mod, "_AUTH_SESSION_DIR", auth_dir)
+    monkeypatch.setattr(mod, "_has_saved_session", lambda _platform: False)
+    monkeypatch.setenv("MEDIACRAWLER_XHS_COOKIE", "web_session=stale")
+
+    assert mod._effective_auth_cookie("xhs") == "web_session=fresh"
+    assert mod._auth_credential_source("xhs") == "session_export+cookie"
+
+
+@pytest.mark.parametrize("platform,client_attr", [
+    ("xhs", "xhs_client"),
+    ("zhihu", "zhihu_client"),
+    ("tieba", "tieba_client"),
+    ("weibo", "wb_client"),
+])
+def test_read_crawler_cookie_header_reads_platform_client(platform, client_attr):
+    import media_crawler_mcp.adapters.mediacrawler_adapter as mod
+
+    fake_client = type("Client", (), {"headers": {"Cookie": f"{platform}=live"}})()
+    fake_crawler = type("Crawler", (), {client_attr: fake_client})()
+
+    assert mod._read_crawler_cookie_header(fake_crawler, platform) == f"{platform}=live"
+
+
+@pytest.mark.parametrize("platform", ["xhs", "zhihu", "tieba", "weibo"])
+@pytest.mark.asyncio
+async def test_export_browser_auth_cookie_uses_client_header(monkeypatch, tmp_path, platform):
+    import media_crawler_mcp.adapters.mediacrawler_adapter as mod
+
+    client_attr = mod._PLATFORM_CLIENT_ATTRS[platform]
+    auth_dir = tmp_path / "data" / "auth"
+    monkeypatch.setattr(mod, "_AUTH_SESSION_DIR", auth_dir)
+
+    fake_client = type("Client", (), {"headers": {"Cookie": f"{platform}=live"}})()
+    fake_crawler = type("Crawler", (), {client_attr: fake_client, "browser_context": None})()
+
+    exported = await mod._export_browser_auth_cookie(fake_crawler, platform)
+
+    assert exported == f"{platform}=live"
+    assert (auth_dir / f"{platform}_session.cookie").read_text(encoding="utf-8") == f"{platform}=live"
+
+
+def test_configure_xhs_prefers_session_export(monkeypatch, tmp_path):
+    import config as mc_config
+    import media_crawler_mcp.adapters.mediacrawler_adapter as mod
+
+    auth_dir = tmp_path / "data" / "auth"
+    auth_dir.mkdir(parents=True)
+    (auth_dir / "xhs_session.cookie").write_text("web_session=fresh", encoding="utf-8")
+    monkeypatch.setattr(mod, "_AUTH_SESSION_DIR", auth_dir)
+    monkeypatch.setattr(mod, "_MC_PATH", tmp_path)
+    monkeypatch.setattr(mod, "_cleanup_orphaned_cdp_browsers", lambda _platform: None)
+    monkeypatch.setenv("MEDIACRAWLER_XHS_COOKIE", "web_session=stale")
+
+    mod._configure_xhs(["避雷"], 10)
+
+    assert mc_config.COOKIES == "web_session=fresh"
+    assert mc_config.LOGIN_TYPE == "cookie"
+
+
+@pytest.mark.parametrize("platform,configure_fn,env_var", [
+    ("zhihu", "_configure_zhihu", "MEDIACRAWLER_ZHIHU_COOKIE"),
+    ("tieba", "_configure_tieba", "MEDIACRAWLER_TIEBA_COOKIE"),
+    ("weibo", "_configure_weibo", "MEDIACRAWLER_WEIBO_COOKIE"),
+])
+def test_configure_platform_prefers_session_export(monkeypatch, tmp_path, platform, configure_fn, env_var):
+    import config as mc_config
+    import media_crawler_mcp.adapters.mediacrawler_adapter as mod
+
+    auth_dir = tmp_path / "data" / "auth"
+    auth_dir.mkdir(parents=True)
+    (auth_dir / f"{platform}_session.cookie").write_text(f"{platform}=fresh", encoding="utf-8")
+    monkeypatch.setattr(mod, "_AUTH_SESSION_DIR", auth_dir)
+    monkeypatch.setattr(mod, "_MC_PATH", tmp_path)
+    monkeypatch.setenv(env_var, f"{platform}=stale")
+
+    getattr(mod, configure_fn)(["避雷"], 10)
+
+    assert mc_config.COOKIES == f"{platform}=fresh"
+    assert mc_config.LOGIN_TYPE == "cookie"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("probe_result", "cookie", "expected_status"),
+    [
+        (True, "", "authenticated"),
+        (False, "configured-cookie", "expired"),
+        (False, "", "missing"),
+    ],
+)
+async def test_check_auth_maps_active_probe_result(monkeypatch, tmp_path, probe_result, cookie, expected_status):
+    import media_crawler_mcp.adapters.mediacrawler_adapter as mod
+
+    async def fake_probe(_platform):
+        return probe_result
+
+    monkeypatch.setattr(mod, "_MC_PATH", tmp_path)
+    monkeypatch.setattr(mod, "_AUTH_SESSION_DIR", tmp_path / "auth")
+    monkeypatch.setattr(mod, "_probe_platform_session_unlocked", fake_probe)
+    monkeypatch.setenv("MEDIACRAWLER_XHS_COOKIE", cookie)
+
+    result = await get_adapter().check_auth("xhs", active=True)
+
+    assert result["status"] == expected_status
+    assert result["active"] is True
+
+
+@pytest.mark.asyncio
+async def test_check_auth_configured_only_does_not_probe(monkeypatch, tmp_path):
+    import media_crawler_mcp.adapters.mediacrawler_adapter as mod
+
+    monkeypatch.setattr(mod, "_MC_PATH", tmp_path)
+    monkeypatch.setenv("MEDIACRAWLER_ZHIHU_COOKIE", "configured-cookie")
+
+    result = await get_adapter().check_auth("zhihu", active=False)
+
+    assert result["status"] == "configured"
+    assert result["active"] is False
+    assert result["credential_source"] == "cookie"
+
+
+@pytest.mark.asyncio
+async def test_login_qrcode_skips_probe_when_login_succeeds(monkeypatch, tmp_path):
+    import media_crawler_mcp.adapters.mediacrawler_adapter as mod
+
+    calls: list[str] = []
+
+    async def fake_login(platform):
+        calls.append(f"login:{platform}")
+        return True
+
+    async def fail_probe(platform):
+        calls.append(f"probe:{platform}")
+        raise AssertionError("probe should not run after successful QR login")
+
+    monkeypatch.setattr(mod, "_MC_PATH", tmp_path)
+    monkeypatch.setattr(mod, "_login_platform_qrcode_unlocked", fake_login)
+    monkeypatch.setattr(mod, "_probe_platform_session_unlocked", fail_probe)
+
+    result = await get_adapter().login_qrcode("weibo")
+
+    assert result["status"] == "authenticated"
+    assert calls == ["login:weibo"]
+
+
+@pytest.mark.asyncio
+async def test_login_qrcode_probes_when_login_does_not_complete(monkeypatch, tmp_path):
+    import media_crawler_mcp.adapters.mediacrawler_adapter as mod
+
+    calls: list[str] = []
+
+    async def fake_login(platform):
+        calls.append(f"login:{platform}")
+        return False
+
+    async def fake_probe(platform):
+        calls.append(f"probe:{platform}")
+        return True
+
+    monkeypatch.setattr(mod, "_MC_PATH", tmp_path)
+    monkeypatch.setattr(mod, "_login_platform_qrcode_unlocked", fake_login)
+    monkeypatch.setattr(mod, "_probe_platform_session_unlocked", fake_probe)
+
+    result = await get_adapter().login_qrcode("weibo")
+
+    assert result["status"] == "authenticated"
+    assert calls == ["login:weibo", "probe:weibo"]
