@@ -4,8 +4,12 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
-from greenflags.reporting import render_report_markdown, report_payload_with_markdown, write_report_audit_files
-from greenflags.schemas import Citation, Platform, Report, ReportSection
+from greenflags.reporting import (
+    render_report_markdown,
+    report_payload_with_markdown,
+    write_report_audit_files,
+)
+from greenflags.schemas import Citation, Platform, Report, ReportSection, WebCitation, WebSourceType
 
 
 def _sample_report() -> Report:
@@ -28,6 +32,16 @@ def _sample_report() -> Report:
                         upvotes=42,
                     )
                 ],
+                web_citations=[
+                    WebCitation(
+                        source_name="使领馆示例页",
+                        source_type=WebSourceType.OFFICIAL,
+                        title="日本签证材料说明",
+                        excerpt="官方材料清单和照片规格需要核对",
+                        url="https://example.com/official",
+                        trust_score=0.95,
+                    )
+                ],
             ),
             ReportSection(
                 heading="领区口径不一致",
@@ -45,6 +59,7 @@ def _sample_report() -> Report:
             ),
         ],
         sources_used=8,
+        web_sources_used=1,
         generated_at=datetime(2026, 6, 19, 12, 0, tzinfo=UTC),
     )
 
@@ -54,12 +69,17 @@ def test_render_report_markdown_includes_report_artifact_sections():
 
     assert markdown.startswith("# 日本签证避雷报告")
     assert "## Evidence Snapshot" in markdown
+    assert "Web sources reviewed" in markdown
     assert "```mermaid" in markdown
     assert "pie showData" in markdown
+    assert '"High": 1' in markdown
+    assert '"Medium": 1' in markdown
     assert "## Risk Matrix" in markdown
     assert "| 1 | 高风险 | 材料造假风险 |" in markdown
     assert "[^1]" in markdown
+    assert "[^w1]" in markdown
     assert '[^1]: [xhs] 用户A, 42 upvotes: "代办机构让人补假流水"' in markdown
+    assert '[^w1]: [official] 使领馆示例页 / 日本签证材料说明' in markdown
     assert "## Method Notes" in markdown
 
 

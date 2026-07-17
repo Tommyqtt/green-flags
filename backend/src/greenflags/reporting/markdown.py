@@ -7,7 +7,7 @@ from collections.abc import Mapping
 from datetime import datetime
 from typing import Any
 
-from greenflags.schemas import Citation, ClarificationQuestion, Report, ReportSection
+from greenflags.schemas import Citation, ClarificationQuestion, Report, ReportSection, WebCitation
 
 RISK_LABELS = {
     "high": "High",
@@ -37,8 +37,10 @@ def render_report_markdown(report: Report | Mapping[str, Any]) -> str:
     normalized = _normalize_report(report)
     sections = normalized["sections"]
     citations = _flatten_citations(sections)
+    web_citations = _flatten_web_citations(sections)
     risk_counts = Counter(section["risk_level"] for section in sections)
     platform_counts = Counter(citation["platform"] for citation in citations)
+    web_source_counts = Counter(citation["source_type"] for citation in web_citations)
 
     lines: list[str] = [
         f"# {normalized['title']}",
@@ -46,6 +48,7 @@ def render_report_markdown(report: Report | Mapping[str, Any]) -> str:
         f"**Generated:** {_format_generated_at(normalized['generated_at'])}  ",
         f"**Sources reviewed:** {normalized['sources_used']}  ",
         f"**Cited excerpts:** {len(citations)}",
+        f"**Web cited excerpts:** {len(web_citations)}",
         "",
         "## Executive Summary",
         "",
@@ -59,12 +62,12 @@ def render_report_markdown(report: Report | Mapping[str, Any]) -> str:
             "",
         ])
 
-    lines.extend(_evidence_snapshot(normalized, risk_counts, platform_counts, citations))
+    lines.extend(_evidence_snapshot(normalized, risk_counts, platform_counts, web_source_counts, citations, web_citations))
     lines.extend(_risk_distribution_chart(risk_counts))
     lines.extend(_risk_matrix(sections))
     lines.extend(_findings(sections))
     lines.extend(_open_questions(normalized["clarification_questions"]))
-    lines.extend(_source_appendix(citations))
+    lines.extend(_source_appendix(citations, web_citations))
     lines.extend(_method_notes())
 
     return "\n".join(lines).rstrip() + "\n"
@@ -81,6 +84,7 @@ def _normalize_report(report: Report | Mapping[str, Any]) -> dict[str, Any]:
         "summary": str(report_dict.get("summary") or ""),
         "scope_note": str(report_dict.get("scope_note") or ""),
         "sources_used": int(report_dict.get("sources_used") or 0),
+        "web_sources_used": int(report_dict.get("web_sources_used") or 0),
         "generated_at": report_dict.get("generated_at"),
         "sections": [_normalize_section(section) for section in report_dict.get("sections", [])],
         "clarification_questions": [
@@ -109,6 +113,10 @@ def _normalize_section(section: ReportSection | Mapping[str, Any]) -> dict[str, 
             _normalize_citation(citation)
             for citation in section_dict.get("citations", [])
         ],
+        "web_citations": [
+            _normalize_web_citation(citation)
+            for citation in section_dict.get("web_citations", [])
+        ],
     }
 
 
@@ -128,6 +136,26 @@ def _normalize_citation(citation: Citation | Mapping[str, Any]) -> dict[str, Any
         "excerpt": str(citation_dict.get("excerpt") or ""),
         "url": str(citation_dict.get("url") or ""),
         "upvotes": citation_dict.get("upvotes"),
+    }
+
+
+def _normalize_web_citation(citation: WebCitation | Mapping[str, Any]) -> dict[str, Any]:
+    if isinstance(citation, WebCitation):
+        citation_dict = citation.model_dump(mode="json")
+    else:
+        citation_dict = dict(citation)
+
+    source_type = citation_dict.get("source_type") or "unknown"
+    if hasattr(source_type, "value"):
+        source_type = source_type.value
+
+    return {
+        "source_name": str(citation_dict.get("source_name") or "Unknown source"),
+        "source_type": str(source_type),
+        "title": str(citation_dict.get("title") or ""),
+        "excerpt": str(citation_dict.get("excerpt") or ""),
+        "url": str(citation_dict.get("url") or ""),
+        "trust_score": citation_dict.get("trust_score", 0.5),
     }
 
 
@@ -160,16 +188,30 @@ def _flatten_citations(sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return citations
 
 
+def _flatten_web_citations(sections: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    citations: list[dict[str, Any]] = []
+    for section_index, section in enumerate(sections, start=1):
+        for citation in section["web_citations"]:
+            citations.append({**citation, "section_index": section_index})
+    return citations
+
+
 def _evidence_snapshot(
     report: dict[str, Any],
     risk_counts: Counter[str],
     platform_counts: Counter[str],
+    web_source_counts: Counter[str],
     citations: list[dict[str, Any]],
+    web_citations: list[dict[str, Any]],
 ) -> list[str]:
     platform_summary = ", ".join(
         f"{platform}: {count}"
         for platform, count in sorted(platform_counts.items())
     ) or "No cited platforms"
+    web_source_summary = ", ".join(
+        f"{source_type}: {count}"
+        for source_type, count in sorted(web_source_counts.items())
+    ) or "No cited web sources"
     risk_summary = ", ".join(
         f"{RISK_LABELS[risk]}: {risk_counts.get(risk, 0)}"
         for risk in ("high", "medium", "low")
@@ -181,10 +223,13 @@ def _evidence_snapshot(
         "| Metric | Value |",
         "|---|---:|",
         f"| Sources reviewed | {report['sources_used']} |",
+        f"| Web sources reviewed | {report['web_sources_used']} |",
         f"| Cited excerpts | {len(citations)} |",
+        f"| Web cited excerpts | {len(web_citations)} |",
         f"| Findings | {len(report['sections'])} |",
         f"| Risk mix | {_escape_table_cell(risk_summary)} |",
         f"| Citation platforms | {_escape_table_cell(platform_summary)} |",
+        f"| Web source types | {_escape_table_cell(web_source_summary)} |",
         "",
     ]
 
@@ -198,9 +243,9 @@ def _risk_distribution_chart(risk_counts: Counter[str]) -> list[str]:
         "",
         "```mermaid",
         "pie showData",
-        f'  "High" : {risk_counts.get("high", 0)}',
-        f'  "Medium" : {risk_counts.get("medium", 0)}',
-        f'  "Low" : {risk_counts.get("low", 0)}',
+        f'  "High": {risk_counts.get("high", 0)}',
+        f'  "Medium": {risk_counts.get("medium", 0)}',
+        f'  "Low": {risk_counts.get("low", 0)}',
         "```",
         "",
     ]
@@ -225,7 +270,7 @@ def _risk_matrix(sections: list[dict[str, Any]]) -> list[str]:
             f"{RISK_CHINESE[section['risk_level']]} | "
             f"{_escape_table_cell(section['heading'])} | "
             f"{_escape_table_cell(section['recommended_action'])} | "
-            f"{len(section['citations'])} |"
+        f"{len(section['citations']) + len(section['web_citations'])} |"
         )
     lines.append("")
     return lines
@@ -245,11 +290,15 @@ def _findings(sections: list[dict[str, Any]]) -> list[str]:
         return lines
 
     citation_index = 1
+    web_citation_index = 1
     for section_index, section in enumerate(sections, start=1):
         refs: list[str] = []
         for _citation in section["citations"]:
             refs.append(f"[^{citation_index}]")
             citation_index += 1
+        for _citation in section["web_citations"]:
+            refs.append(f"[^w{web_citation_index}]")
+            web_citation_index += 1
 
         citation_refs = " ".join(refs)
         lines.extend([
@@ -289,13 +338,13 @@ def _open_questions(questions: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
-def _source_appendix(citations: list[dict[str, Any]]) -> list[str]:
+def _source_appendix(citations: list[dict[str, Any]], web_citations: list[dict[str, Any]]) -> list[str]:
     lines = [
         "## Source Appendix",
         "",
     ]
 
-    if not citations:
+    if not citations and not web_citations:
         lines.extend(["No citations were available for this report.", ""])
         return lines
 
@@ -310,6 +359,15 @@ def _source_appendix(citations: list[dict[str, Any]]) -> list[str]:
             f"\"{citation['excerpt']}\" "
             f"([source]({url}))"
         )
+    for index, citation in enumerate(web_citations, start=1):
+        url = citation["url"] or "#"
+        trust_score = citation["trust_score"]
+        lines.append(
+            f"[^w{index}]: [{citation['source_type']}] "
+            f"{citation['source_name']} / {citation['title']}, trust={trust_score}: "
+            f"\"{citation['excerpt']}\" "
+            f"([source]({url}))"
+        )
     lines.append("")
     return lines
 
@@ -320,9 +378,9 @@ def _method_notes() -> list[str]:
         "",
         "| Step | What this report preserves |",
         "|---|---|",
-        "| Search | Query intent and platform-specific UGC retrieval drive the evidence pool. |",
+        "| Search | Query intent drives UGC retrieval and, when available, separate web evidence retrieval. |",
         "| Filter | Low-quality, promotional, off-topic, or weakly relevant items should be removed before synthesis. |",
-        "| Synthesis | Findings are grouped by risk theme and each claim should stay anchored to quoted user evidence. |",
+        "| Synthesis | Findings are grouped by risk theme; UGC anecdotes and web/official sources remain distinct. |",
         "| Review | Risk level reflects consequence severity in the cited material, not a universal legal or medical judgment. |",
         "",
     ]

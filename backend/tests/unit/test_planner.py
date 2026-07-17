@@ -143,10 +143,15 @@ async def test_planner_preserves_requested_platforms(monkeypatch):
     monkeypatch.setattr("greenflags.agents.planner.get_llm", lambda *_args, **_kwargs: OmitsTiebaLLM())
 
     state = _planner_state()
-    state["requested_platforms"] = ["xhs", "zhihu", "tieba"]
+    state["requested_platforms"] = ["xhs", "zhihu", "tieba", "weibo"]
     result = await planner_node(state)
 
-    assert result["current_plan"].target_platforms == [Platform.XHS, Platform.ZHIHU, Platform.TIEBA]
+    assert result["current_plan"].target_platforms == [
+        Platform.XHS,
+        Platform.ZHIHU,
+        Platform.TIEBA,
+        Platform.WEIBO,
+    ]
 
 
 @pytest.mark.asyncio
@@ -229,3 +234,38 @@ async def test_planner_uses_clarification_context(monkeypatch):
     assert "Clarification context" in user_message
     assert "职业/在读状态" in user_message
     assert result["current_plan"].keyword_groups[0].angle == "自由职业流水"
+
+
+@pytest.mark.asyncio
+async def test_planner_parses_web_search_fields(monkeypatch):
+    class WebSearchPlanLLM:
+        async def ainvoke(self, _messages):
+            return type(
+                "Resp",
+                (),
+                {
+                    "content": (
+                        "{"
+                        '"refined_intent":"日本签证避雷",'
+                        '"target_platforms":["xhs","zhihu"],'
+                        '"keyword_groups":[{"angle":"材料风险","keywords":["日本签证材料避雷"]}],'
+                        '"expected_post_count_per_platform":20,'
+                        '"expected_depth":"shallow",'
+                        '"topic_entities":["日本签证"],'
+                        '"pitfall_signals":["避雷","拒签"],'
+                        '"needs_web_search":true,'
+                        '"web_queries":["日本旅游签证 材料 官方","日本签证 领区 要求"],'
+                        '"web_search_goal":"补充官方材料要求和领区规则"'
+                        "}"
+                    )
+                },
+            )()
+
+    monkeypatch.setattr("greenflags.agents.planner.get_llm", lambda *_args, **_kwargs: WebSearchPlanLLM())
+
+    result = await planner_node(_planner_state())
+    plan = result["current_plan"]
+
+    assert plan.needs_web_search is True
+    assert plan.web_queries == ["日本旅游签证 材料 官方", "日本签证 领区 要求"]
+    assert plan.web_search_goal == "补充官方材料要求和领区规则"

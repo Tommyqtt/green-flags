@@ -2,11 +2,11 @@
 LangGraph DAG definition.
 
 Default topology:
-    clarifier → planner → searcher → filter → embedder → synthesizer → reflector
-                                                                          │
-                ◄─────────────────────────────────────────────────────────┘ (if should_loop)
-                                                                          │
-                                                                         END
+    clarifier → planner → searcher → web_searcher → filter → embedder → synthesizer → reflector
+                                                                                         │
+                ◄────────────────────────────────────────────────────────────────────────┘ (if should_loop)
+                                                                                         │
+                                                                                        END
 """
 
 from __future__ import annotations
@@ -22,6 +22,7 @@ from greenflags.agents.reflector import reflector_node
 from greenflags.agents.searcher import searcher_node
 from greenflags.agents.state import GraphState
 from greenflags.agents.synthesizer import synthesizer_node
+from greenflags.agents.web_searcher import web_searcher_node
 
 
 def graph_invoke_config(session_id: str) -> dict:
@@ -42,6 +43,7 @@ def build_graph(*, include_clarifier: bool = True) -> StateGraph:
         graph.add_node("clarifier", clarifier_node)
     graph.add_node("planner", planner_node)
     graph.add_node("searcher", searcher_node)
+    graph.add_node("web_searcher", web_searcher_node)
     graph.add_node("filter", filter_node)
     graph.add_node("embedder", embedder_node)
     graph.add_node("synthesizer", synthesizer_node)
@@ -53,7 +55,8 @@ def build_graph(*, include_clarifier: bool = True) -> StateGraph:
     else:
         graph.set_entry_point("planner")
     graph.add_edge("planner", "searcher")
-    graph.add_edge("searcher", "filter")
+    graph.add_edge("searcher", "web_searcher")
+    graph.add_edge("web_searcher", "filter")
     graph.add_edge("filter", "embedder")
     graph.add_edge("embedder", "synthesizer")
     graph.add_edge("synthesizer", "reflector")

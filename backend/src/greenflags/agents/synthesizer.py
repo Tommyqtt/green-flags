@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from urllib.parse import urlparse
 
 import structlog
 
@@ -24,17 +25,28 @@ from greenflags.schemas import (
     ReportSection,
     TraceEvent,
     TraceEventType,
+    WebCitation,
+    WebSourceType,
 )
 
 logger = structlog.get_logger(__name__)
 settings = get_settings()
+
+_VALID_PLATFORMS = frozenset(p.value for p in Platform)
+_PLATFORM_URL_HINTS = {
+    Platform.XHS.value: ("xiaohongshu.com", "xhslink.com"),
+    Platform.ZHIHU.value: ("zhihu.com",),
+    Platform.TIEBA.value: ("tieba.baidu.com",),
+    Platform.BILIBILI.value: ("bilibili.com", "b23.tv"),
+    Platform.WEIBO.value: ("weibo.com",),
+}
 
 SYNTHESIZER_SYSTEM_PROMPT = """\
 You are an expert research synthesizer for Chinese UGC content.
 You produce structured "避雷" (pitfall avoidance) reports in Chinese.
 
 Rules:
-1. Every section MUST have at least 1 citation from the provided corpus.
+1. Every section MUST have at least 1 citation from UGC corpus or web evidence.
 2. Citations must use verbatim short quotes (≤80 chars) from the original content.
 3. Risk levels: "high" = serious consequence (visa rejection, financial loss, health risk),
    "medium" = moderate inconvenience, "low" = minor annoyance.
@@ -45,6 +57,10 @@ Rules:
 8. Phrase causal explanations as "用户提到/帖子显示/可能与...有关" unless the corpus explicitly proves the cause.
 9. If clarification_context says the question lacks user-specific details, mention in the summary that the
    report is based on the assumed scope and avoid one-size-fits-all conclusions.
+10. Keep UGC and web evidence separate:
+   - citations = lived user evidence from posts/comments.
+   - web_citations = official/news/blog/agency/forum evidence from web documents.
+   Do not treat UGC anecdotes as policy. Do not treat agency/blog pages as official sources.
 
 Respond ONLY with a JSON object (no markdown fences) matching this schema:
 {
@@ -62,6 +78,16 @@ Respond ONLY with a JSON object (no markdown fences) matching this schema:
           "excerpt": "...",
           "url": "...",
           "upvotes": null
+        }
+      ],
+      "web_citations": [
+        {
+          "source_name": "...",
+          "source_type": "official|news|blog|agency|forum|unknown",
+          "title": "...",
+          "excerpt": "...",
+          "url": "...",
+          "trust_score": 0.0
         }
       ],
       "recommended_action": "..."
@@ -121,18 +147,117 @@ def _build_corpus_context(state: GraphState) -> str:
     return "\n".join(lines)
 
 
-def _parse_citation(c: dict) -> Citation:
+def _build_web_context(state: GraphState) -> str:
+    """Serialize web corpus separately from UGC evidence."""
+    corpus = state.get("web_corpus")
+    if corpus is None or not corpus.documents:
+        return "No web evidence available."
+
+    lines = []
+    for doc in corpus.documents[:10]:
+        lines.append(
+            f"[WEB:{doc.source_type.value}:{doc.source_name}] {doc.title} "
+            f"(trust={doc.trust_score:.2f})"
+        )
+        if doc.snippet:
+            lines.append(f"  Snippet: {doc.snippet[:240]}")
+        lines.append(f"  URL: {doc.url}")
+        lines.append(f"  Content: {doc.content[:700]}")
+    return "\n".join(lines)
+
+
+def _build_session_context(state: GraphState) -> str:
+    """Serialize prior topic evidence saved in the local workspace."""
+    context = state.get("evidence_context") or ""
+    return context if context else "No prior session evidence available."
+
+
+def _parse_citation(c: dict) -> Citation | None:
     excerpt = c.get("excerpt") or c.get("quote") or c.get("text") or c.get("content") or ""
     if not excerpt:
         logger.warning("synthesizer_citation_missing_excerpt", citation_keys=list(c.keys()))
 
-    platform_raw = c.get("platform") or Platform.XHS.value
+    platform_raw = str(c.get("platform") or "").lower().strip()
+    if platform_raw not in _VALID_PLATFORMS:
+        logger.warning("synthesizer_invalid_citation_platform", platform=platform_raw, keys=list(c.keys()))
+        return None
+    url = str(c.get("url") or "")
+    if not _citation_url_matches_platform(platform_raw, url):
+        logger.warning("synthesizer_invalid_citation_url", platform=platform_raw, url=url)
+        return None
+
     return Citation(
         platform=Platform(platform_raw),
         author_pseudonym=str(c.get("author_pseudonym") or "匿名用户"),
         excerpt=str(excerpt)[:80],
-        url=str(c.get("url") or ""),
+        url=url,
         upvotes=c.get("upvotes"),
+    )
+
+
+def _citation_url_matches_platform(platform: str, url: str) -> bool:
+    if not url:
+        return True
+    host = urlparse(url).netloc.lower()
+    hints = _PLATFORM_URL_HINTS.get(platform, ())
+    return any(hint in host for hint in hints)
+
+
+def _maybe_misclassified_web_citation(c: dict) -> WebCitation | None:
+    """Recover web sources the LLM wrongly placed in the UGC citations array."""
+    platform_raw = str(c.get("platform") or "").lower().strip()
+    if platform_raw in _VALID_PLATFORMS:
+        return None
+    if not (c.get("source_name") or c.get("source_type") or c.get("title") or platform_raw):
+        return None
+
+    return _parse_web_citation(
+        {
+            "source_name": c.get("source_name") or c.get("platform") or c.get("author_pseudonym"),
+            "source_type": c.get("source_type", WebSourceType.UNKNOWN.value),
+            "title": c.get("title") or c.get("author_pseudonym") or "",
+            "excerpt": c.get("excerpt") or c.get("quote") or c.get("text") or c.get("content"),
+            "url": c.get("url"),
+            "trust_score": c.get("trust_score", 0.5),
+        }
+    )
+
+
+def _parse_section_citations(section: dict) -> tuple[list[Citation], list[WebCitation]]:
+    ugc_citations: list[Citation] = []
+    web_citations = [_parse_web_citation(c) for c in section.get("web_citations", [])]
+
+    for raw in section.get("citations", []):
+        parsed = _parse_citation(raw)
+        if parsed is not None:
+            ugc_citations.append(parsed)
+            continue
+        recovered = _maybe_misclassified_web_citation(raw)
+        if recovered is not None:
+            web_citations.append(recovered)
+
+    return ugc_citations, web_citations
+
+
+def _parse_web_citation(c: dict) -> WebCitation:
+    excerpt = c.get("excerpt") or c.get("quote") or c.get("text") or c.get("content") or ""
+    if not excerpt:
+        logger.warning("synthesizer_web_citation_missing_excerpt", citation_keys=list(c.keys()))
+
+    source_type_raw = c.get("source_type") or WebSourceType.UNKNOWN.value
+    try:
+        source_type = WebSourceType(source_type_raw)
+    except ValueError:
+        logger.warning("synthesizer_unknown_web_source_type", source_type=source_type_raw)
+        source_type = WebSourceType.UNKNOWN
+
+    return WebCitation(
+        source_name=str(c.get("source_name") or "Unknown source"),
+        source_type=source_type,
+        title=str(c.get("title") or ""),
+        excerpt=str(excerpt)[:120],
+        url=str(c.get("url") or ""),
+        trust_score=c.get("trust_score", 0.5),
     )
 
 
@@ -161,11 +286,12 @@ async def synthesizer_node(state: GraphState) -> GraphState:
     """Generate the structured report from the filtered corpus."""
     plan = state["current_plan"]
     corpus = state["filtered_corpus"]
+    web_corpus = state.get("web_corpus")
 
     if corpus is None:
         raise ValueError("synthesizer_node called without filtered_corpus")
 
-    if not corpus.posts and not corpus.comments:
+    if not corpus.posts and not corpus.comments and not (web_corpus and web_corpus.documents):
         report = Report(
             title="证据不足，暂不生成避雷结论",
             summary="本次检索没有获得可用的用户帖子或评论，因此不能可靠总结避雷结论。建议扩大或调整关键词后再试。",
@@ -177,6 +303,7 @@ async def synthesizer_node(state: GraphState) -> GraphState:
             if state.get("clarification_assessment")
             else "",
             sources_used=0,
+            web_sources_used=0,
             generated_at=datetime.now(tz=UTC),
         )
         return {**state, "report": report}
@@ -185,15 +312,20 @@ async def synthesizer_node(state: GraphState) -> GraphState:
         "synthesizer_node_start",
         posts=len(corpus.posts),
         comments=len(corpus.comments),
+        web_documents=len(web_corpus.documents) if web_corpus else 0,
     )
 
     corpus_context = _build_corpus_context(state)
+    web_context = _build_web_context(state)
+    session_context = _build_session_context(state)
     clarification_context = _build_clarification_context(state)
     user_msg = (
         f"User query: {state['user_query']}\n"
         f"Refined intent: {plan.refined_intent if plan else 'N/A'}\n\n"
         f"Clarification context:\n{clarification_context}\n\n"
-        f"Corpus:\n{corpus_context}"
+        f"Prior session evidence:\n{session_context}\n\n"
+        f"UGC corpus:\n{corpus_context}\n\n"
+        f"Web evidence:\n{web_context}"
     )
 
     llm = get_llm(settings.llm_synthesizer_model)
@@ -209,16 +341,19 @@ async def synthesizer_node(state: GraphState) -> GraphState:
         logger.warning("synthesizer_json_parse_failed", error=str(exc))
         report_dict = await _repair_report_json(llm, raw)
 
-    sections = [
-        ReportSection(
-            heading=s["heading"],
-            risk_level=s["risk_level"],
-            description=s["description"],
-            citations=[_parse_citation(c) for c in s.get("citations", [])],
-            recommended_action=s["recommended_action"],
+    sections = []
+    for s in report_dict.get("sections", []):
+        ugc_citations, web_citations = _parse_section_citations(s)
+        sections.append(
+            ReportSection(
+                heading=s["heading"],
+                risk_level=s["risk_level"],
+                description=s["description"],
+                citations=ugc_citations,
+                web_citations=web_citations,
+                recommended_action=s["recommended_action"],
+            )
         )
-        for s in report_dict.get("sections", [])
-    ]
 
     report = Report(
         title=report_dict["title"],
@@ -230,7 +365,8 @@ async def synthesizer_node(state: GraphState) -> GraphState:
         scope_note="; ".join(state.get("clarification_assessment").assumed_scope)
         if state.get("clarification_assessment")
         else "",
-        sources_used=len(corpus.posts) + len(corpus.comments),
+        sources_used=len(corpus.posts) + len(corpus.comments) + (len(web_corpus.documents) if web_corpus else 0),
+        web_sources_used=len(web_corpus.documents) if web_corpus else 0,
         generated_at=datetime.now(tz=UTC),
     )
 

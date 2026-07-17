@@ -85,7 +85,11 @@ def _greedy_dedup(
     return [comment for _, comment, _ in kept]
 
 
-async def _upsert_best_effort(comments: list[Comment], vectors: list[list[float]]) -> None:
+async def _upsert_best_effort(
+    comments: list[Comment],
+    vectors: list[list[float]],
+    state: GraphState,
+) -> None:
     payloads = [
         {
             "platform": comment.platform.value,
@@ -93,6 +97,9 @@ async def _upsert_best_effort(comments: list[Comment], vectors: list[list[float]
             "parent_post_id": comment.parent_post_id,
             "author_pseudonym": comment.author_pseudonym,
             "upvotes": comment.upvotes,
+            "session_id": state.get("session_id"),
+            "topic_id": state.get("topic_id"),
+            "run_id": state.get("run_id"),
         }
         for comment in comments
     ]
@@ -114,7 +121,7 @@ async def embedder_node(state: GraphState) -> GraphState:
         return state
 
     try:
-        await _upsert_best_effort(corpus.comments, vectors)
+        await _upsert_best_effort(corpus.comments, vectors, state)
     except Exception as exc:
         logger.warning("embedder_qdrant_upsert_failed", error=str(exc))
 

@@ -25,7 +25,7 @@ from greenflags.schemas import (
     TraceEvent,
     TraceEventType,
 )
-from greenflags.tools.mcp_client import close_mcp_client, get_mcp_client
+from greenflags.tools.mcp_client import close_mcp_client, get_mcp_client, mcp_client_use_lock
 from greenflags.tools.relevance import (
     dedupe_comments,
     dedupe_posts,
@@ -40,9 +40,11 @@ settings = get_settings()
 
 _SEMAPHORE = asyncio.Semaphore(settings.max_concurrent_mcp_calls)
 # Phase 2: XHS + Zhihu + Tieba are wired; Bilibili remains a stub.
-_MCP_SEARCH_PLATFORMS = frozenset({Platform.XHS, Platform.ZHIHU, Platform.TIEBA})
+_MCP_SEARCH_PLATFORMS = frozenset({Platform.XHS, Platform.ZHIHU, Platform.TIEBA, Platform.WEIBO})
 # These platforms are Playwright-backed — batch all keywords into one browser session.
-_BROWSER_BATCH_PLATFORMS = frozenset({Platform.XHS, Platform.ZHIHU, Platform.TIEBA})
+_BROWSER_BATCH_PLATFORMS = frozenset({Platform.XHS, Platform.ZHIHU, Platform.TIEBA, Platform.WEIBO})
+# The MCP adapter implements detail-mode comment fetching for these MediaCrawler platforms.
+_COMMENT_FETCH_PLATFORMS = frozenset({Platform.XHS, Platform.ZHIHU, Platform.TIEBA, Platform.WEIBO})
 
 
 def _parse_upvotes(value: object) -> int | None:
@@ -87,12 +89,18 @@ def _to_post(raw: dict, platform: Platform) -> Post | None:
 
 
 def _to_comment(raw: dict, platform: Platform) -> Comment | None:
+    parent_comment_id = raw.get("parent_comment_id")
+    if parent_comment_id in (None, "", 0, "0"):
+        parent_comment_id = None
+    else:
+        parent_comment_id = str(parent_comment_id)
+
     try:
         return Comment(
             platform=platform,
             comment_id=str(raw.get("comment_id") or raw.get("id") or ""),
             parent_post_id=str(raw.get("parent_post_id") or raw.get("note_id") or ""),
-            parent_comment_id=raw.get("parent_comment_id"),
+            parent_comment_id=parent_comment_id,
             content=str(raw.get("content") or raw.get("text") or ""),
             author_pseudonym=str(raw.get("author_pseudonym") or raw.get("nickname") or "匿名"),
             upvotes=_parse_upvotes(raw.get("upvotes") or raw.get("like_count")),
@@ -142,9 +150,49 @@ async def _fetch_comments_for_posts(
     top_n = settings.mediacrawler_fetch_comments_top_n if top_n is None else top_n
     comment_limit = settings.mediacrawler_max_comments_per_note if comment_limit is None else comment_limit
     if top_n <= 0 or comment_limit <= 0:
+        logger.info(
+            "searcher_comments_skipped",
+            platform=platform.value,
+            reason="comment_fetch_disabled",
+            top_n=top_n,
+            comment_limit=comment_limit,
+        )
+        return comments
+    if platform not in _COMMENT_FETCH_PLATFORMS:
+        logger.info(
+            "searcher_comments_skipped",
+            platform=platform.value,
+            reason="platform_comment_fetch_not_implemented",
+        )
         return comments
 
     top_posts = sorted(posts, key=lambda p: p.comment_count or 0, reverse=True)[:top_n]
+    logger.info(
+        "searcher_comments_start",
+        platform=platform.value,
+        posts=len(top_posts),
+        comment_limit=comment_limit,
+    )
+
+    # Warm the comment cache for all top posts in one Chrome launch before the
+    # per-post get_comments loop (cache reads only; no extra browser per post).
+    if platform in _BROWSER_BATCH_PLATFORMS:
+        try:
+            await mcp_client.call_tool(
+                "prefetch_comments",
+                {
+                    "platform": platform.value,
+                    "post_ids": [p.post_id for p in top_posts],
+                    "limit": comment_limit,
+                },
+            )
+        except Exception as exc:
+            logger.warning(
+                "searcher_prefetch_comments_failed",
+                platform=platform.value,
+                error=str(exc),
+            )
+
     for post in top_posts:
         async with _SEMAPHORE:
             try:
@@ -164,45 +212,8 @@ async def _fetch_comments_for_posts(
                     error=str(exc),
                 )
             await asyncio.sleep(settings.per_platform_delay_seconds)
+    logger.info("searcher_comments_done", platform=platform.value, comments=len(comments))
     return comments
-
-
-async def _search_platform_xhs_batch(
-    mcp_client,
-    keywords: list[str],
-    limit: int,
-    plan,
-) -> tuple[list[Post], list[Comment]]:
-    """Run all XHS keywords in one browser session."""
-    keywords = _cap_plan_keywords(keywords)
-    if not keywords:
-        return [], []
-
-    sort = _search_sort(Platform.XHS, plan)
-    posts: list[Post] = []
-
-    async with _SEMAPHORE:
-        try:
-            raw_posts = await mcp_client.call_tool(
-                "search_xhs_batch",
-                {"keywords": keywords, "limit": limit, "sort": sort},
-            )
-            for raw in raw_posts:
-                post = _to_post(raw, Platform.XHS)
-                if post and post.post_id:
-                    posts.append(post)
-            await asyncio.sleep(settings.per_platform_delay_seconds)
-        except Exception as exc:
-            logger.warning(
-                "searcher_xhs_batch_failed",
-                keywords=keywords,
-                error=str(exc),
-            )
-            return [], []
-
-    posts = dedupe_posts(posts)
-    comments = await _fetch_comments_for_posts(mcp_client, Platform.XHS, posts)
-    return posts, comments
 
 
 async def _search_platform_batch(
@@ -211,6 +222,9 @@ async def _search_platform_batch(
     keywords: list[str],
     limit: int,
     plan,
+    *,
+    comment_top_n: int | None = None,
+    comment_limit: int | None = None,
 ) -> tuple[list[Post], list[Comment]]:
     """Run all keywords for a browser-backed platform in one session."""
     keywords = _cap_plan_keywords(keywords)
@@ -220,11 +234,17 @@ async def _search_platform_batch(
     posts: list[Post] = []
     async with _SEMAPHORE:
         try:
-            tool_name = f"search_{platform.value}_batch"
-            raw_posts = await mcp_client.call_tool(
-                tool_name,
-                {"keywords": keywords, "limit_per_keyword": limit},
-            )
+            if platform == Platform.XHS:
+                tool_name = "search_xhs_batch"
+                tool_args = {
+                    "keywords": keywords,
+                    "limit": limit,
+                    "sort": _search_sort(Platform.XHS, plan),
+                }
+            else:
+                tool_name = f"search_{platform.value}_batch"
+                tool_args = {"keywords": keywords, "limit_per_keyword": limit}
+            raw_posts = await mcp_client.call_tool(tool_name, tool_args)
             for raw in raw_posts:
                 post = _to_post(raw, platform)
                 if post and post.post_id:
@@ -240,7 +260,13 @@ async def _search_platform_batch(
             return [], []
 
     posts = dedupe_posts(posts)
-    comments = await _fetch_comments_for_posts(mcp_client, platform, posts)
+    comments = await _fetch_comments_for_posts(
+        mcp_client,
+        platform,
+        posts,
+        top_n=comment_top_n,
+        comment_limit=comment_limit,
+    )
     return posts, comments
 
 
@@ -250,6 +276,9 @@ async def _search_platform_angle(
     keywords: list[str],
     limit: int,
     plan,
+    *,
+    comment_top_n: int | None = None,
+    comment_limit: int | None = None,
 ) -> tuple[list[Post], list[Comment]]:
     """Run one (platform × keyword_group) search for lightweight (non-browser) platforms."""
     posts: list[Post] = []
@@ -268,7 +297,13 @@ async def _search_platform_angle(
                         batch_posts.append(post)
                         posts.append(post)
 
-                batch_comments = await _fetch_comments_for_posts(mcp_client, platform, batch_posts)
+                batch_comments = await _fetch_comments_for_posts(
+                    mcp_client,
+                    platform,
+                    batch_posts,
+                    top_n=comment_top_n,
+                    comment_limit=comment_limit,
+                )
                 comments.extend(batch_comments)
                 await asyncio.sleep(settings.per_platform_delay_seconds)
             except Exception as exc:
@@ -292,6 +327,12 @@ async def searcher_node(state: GraphState) -> GraphState:
     capped_keywords = _cap_plan_keywords(plan_keywords)
     active_platforms = [p for p in plan.target_platforms if p in _MCP_SEARCH_PLATFORMS]
     skipped_platforms = [p.value for p in plan.target_platforms if p not in _MCP_SEARCH_PLATFORMS]
+    deep_mode = bool(state.get("deep_mode"))
+    comment_top_n = settings.mediacrawler_fetch_comments_top_n
+    comment_limit = settings.mediacrawler_max_comments_per_note
+    if deep_mode:
+        comment_top_n = max(comment_top_n, 10)
+        comment_limit = max(comment_limit, 50)
     logger.info(
         "searcher_node_start",
         platforms=plan.target_platforms,
@@ -300,53 +341,51 @@ async def searcher_node(state: GraphState) -> GraphState:
         angles=len(plan.keyword_groups),
         xhs_keywords_total=len(plan_keywords),
         xhs_keywords_used=len(capped_keywords),
+        deep_mode=deep_mode,
+        comment_top_n=comment_top_n,
+        comment_limit=comment_limit,
     )
 
     start_time = datetime.now(tz=UTC)
-    mcp_client = get_mcp_client()
-    await mcp_client.connect()
+    results = []
+    async with mcp_client_use_lock():
+        mcp_client = get_mcp_client()
+        await mcp_client.connect()
 
-    tasks = []
-    try:
-        for platform in active_platforms:
-            if platform == Platform.XHS:
-                # XHS has its own batch tool with sort support
-                tasks.append(
-                    _search_platform_xhs_batch(
-                        mcp_client,
-                        plan_keywords,
-                        plan.expected_post_count_per_platform,
-                        plan,
-                    )
-                )
-            elif platform in _BROWSER_BATCH_PLATFORMS:
-                # Other browser-backed platforms: one session for all keywords
-                tasks.append(
-                    _search_platform_batch(
-                        mcp_client,
-                        platform,
-                        plan_keywords,
-                        plan.expected_post_count_per_platform,
-                        plan,
-                    )
-                )
-            else:
-                # Lightweight / API-backed platforms: per-keyword calls are fine
-                for kg in plan.keyword_groups:
+        tasks = []
+        try:
+            for platform in active_platforms:
+                if platform in _BROWSER_BATCH_PLATFORMS:
                     tasks.append(
-                        _search_platform_angle(
+                        _search_platform_batch(
                             mcp_client,
                             platform,
-                            kg.keywords,
+                            plan_keywords,
                             plan.expected_post_count_per_platform,
                             plan,
+                            comment_top_n=comment_top_n,
+                            comment_limit=comment_limit,
                         )
                     )
-
-
-        results = await asyncio.gather(*tasks, return_exceptions=True)
-    finally:
-        await close_mcp_client()
+                else:
+                    # Lightweight / API-backed platforms: per-keyword calls are fine
+                    for kg in plan.keyword_groups:
+                        tasks.append(
+                            _search_platform_angle(
+                                mcp_client,
+                                platform,
+                                kg.keywords,
+                                plan.expected_post_count_per_platform,
+                                plan,
+                                comment_top_n=comment_top_n,
+                                comment_limit=comment_limit,
+                            )
+                        )
+    
+    
+            results = await asyncio.gather(*tasks, return_exceptions=True)
+        finally:
+            await close_mcp_client()
 
     all_posts: list[Post] = []
     all_comments: list[Comment] = []
@@ -387,7 +426,13 @@ async def searcher_node(state: GraphState) -> GraphState:
 
     trace_event = TraceEvent(
         type=TraceEventType.TOOL_RESULT,
-        payload={"posts": len(all_posts), "comments": len(all_comments)},
+        payload={
+            "posts": len(all_posts),
+            "comments": len(all_comments),
+            "comment_fetch_top_n": comment_top_n,
+            "comment_fetch_limit": comment_limit,
+            "deep_mode": deep_mode,
+        },
     )
 
     return {**state, "raw_corpus": corpus, "trace_events": state["trace_events"] + [trace_event]}

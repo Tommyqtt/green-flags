@@ -114,6 +114,35 @@ async def test_reflector_stops_when_report_is_sufficient(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_reflector_respects_state_max_iterations(monkeypatch):
+    class InsufficientLLM:
+        async def ainvoke(self, _messages):
+            return type(
+                "Resp",
+                (),
+                {
+                    "content": (
+                        "{"
+                        '"is_sufficient":false,'
+                        '"score":0.42,'
+                        '"gaps":["缺少领区差异"],'
+                        '"suggested_new_keywords":["日本签证 领区 材料"],'
+                        '"max_iterations_reached":false'
+                        "}"
+                    )
+                },
+            )()
+
+    monkeypatch.setattr("greenflags.agents.reflector.get_llm", lambda *_args, **_kwargs: InsufficientLLM())
+
+    result = await reflector_node({**_state(), "max_iterations": 1})
+
+    assert result["should_loop"] is False
+    assert result["iteration"] == 1
+    assert result["reflection"].max_iterations_reached is True
+
+
+@pytest.mark.asyncio
 async def test_reflector_hard_stops_at_max_iterations(monkeypatch):
     class UnexpectedLLM:
         async def ainvoke(self, _messages):

@@ -33,6 +33,11 @@ If clarification_context is provided, use it to turn broad or underspecified que
 that expose situation-dependent pitfalls. Do not assume the user's missing profile details are true; search
 for the variants called out by the clarifier.
 
+Set needs_web_search=true when the topic depends on official rules, eligibility, materials,
+contract/legal requirements, medical/financial constraints, prices, deadlines, or recent policy.
+When needs_web_search=true, add 2-4 web_queries that would retrieve official or high-quality
+general web sources. Keep UGC keyword_groups separate from web_queries.
+
 If reflection_feedback is provided, focus on closing the identified gaps.
 
 Respond ONLY with a JSON object matching this schema (no markdown fences):
@@ -45,7 +50,10 @@ Respond ONLY with a JSON object matching this schema (no markdown fences):
   "expected_post_count_per_platform": 20,
   "expected_depth": "shallow",
   "topic_entities": ["<core topic noun phrases, e.g. 日本签证>"],
-  "pitfall_signals": ["<warning terms expected in results, e.g. 避雷, 踩坑>"]
+  "pitfall_signals": ["<warning terms expected in results, e.g. 避雷, 踩坑>"],
+  "needs_web_search": true,
+  "web_queries": ["<official/general web query, e.g. 日本旅游签证 材料 官方>"],
+  "web_search_goal": "<what web evidence should clarify, e.g. 官方材料要求和领区规则>"
 }
 """
 
@@ -121,6 +129,15 @@ async def planner_node(state: GraphState) -> GraphState:
 
     requested_platforms = state.get("requested_platforms")
     user_message = f"User query: {state['user_query']}"
+    evidence_context = state.get("evidence_context") or ""
+    if evidence_context:
+        user_message += (
+            "\n\nPrior session evidence for this topic:\n"
+            f"{evidence_context}\n\n"
+            "Use this as background for follow-up intent. Generate new keywords that deepen, "
+            "verify, or expand the user's current question rather than merely repeating the "
+            "same search."
+        )
     if requested_platforms:
         user_message += (
             "\nRequested platforms from caller: "
@@ -161,6 +178,9 @@ async def planner_node(state: GraphState) -> GraphState:
         expected_depth=_parse_expected_depth(plan_dict.get("expected_depth")),
         topic_entities=plan_dict.get("topic_entities", []),
         pitfall_signals=plan_dict.get("pitfall_signals", []),
+        needs_web_search=plan_dict.get("needs_web_search", False),
+        web_queries=plan_dict.get("web_queries", []),
+        web_search_goal=plan_dict.get("web_search_goal", ""),
     )
     if not plan.pitfall_signals:
         plan = plan.model_copy(update={"pitfall_signals": default_pitfall_signals_from_plan(plan)})

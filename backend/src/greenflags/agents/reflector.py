@@ -81,7 +81,7 @@ async def reflector_node(state: GraphState) -> GraphState:
     """Evaluate report quality and decide whether to loop."""
     iteration = state["iteration"]
     report = state["report"]
-    max_iter = settings.max_iterations
+    max_iter = max(1, int(state.get("max_iterations") or settings.max_iterations))
 
     # Hard stop — never allow infinite loops
     if iteration >= max_iter:
@@ -125,10 +125,12 @@ async def reflector_node(state: GraphState) -> GraphState:
     except json.JSONDecodeError as exc:
         logger.warning("reflector_json_parse_failed", error=str(exc))
         reflection_dict = await _repair_reflection_json(llm, raw)
-    reflection_dict["max_iterations_reached"] = False
+    next_iteration = iteration + 1
+    max_iterations_reached = next_iteration >= max_iter
+    reflection_dict["max_iterations_reached"] = max_iterations_reached
 
     reflection = ReflectionDecision(**reflection_dict)
-    should_loop = not reflection.is_sufficient
+    should_loop = (not reflection.is_sufficient) and not max_iterations_reached
 
     logger.info(
         "reflector_node_done",
@@ -136,6 +138,7 @@ async def reflector_node(state: GraphState) -> GraphState:
         is_sufficient=reflection.is_sufficient,
         should_loop=should_loop,
         iteration=iteration,
+        max_iterations_reached=max_iterations_reached,
     )
 
     trace_event = TraceEvent(
@@ -151,6 +154,6 @@ async def reflector_node(state: GraphState) -> GraphState:
         **state,
         "reflection": reflection,
         "should_loop": should_loop,
-        "iteration": iteration + 1,
+        "iteration": next_iteration,
         "trace_events": state["trace_events"] + [trace_event],
     }

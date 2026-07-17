@@ -15,6 +15,9 @@ from greenflags.schemas import (
     Post,
     RawCorpus,
     SearchPlan,
+    WebCorpus,
+    WebDocument,
+    WebSourceType,
 )
 
 
@@ -71,7 +74,7 @@ async def test_synthesizer_tolerates_fenced_json_and_control_chars(monkeypatch):
                         '"platform":"xhs",'
                         '"author_pseudonym":"用户A",'
                         '"excerpt":"代办材料没有按领区要求准备",'
-                        '"url":"https://example.com/p1",'
+                        '"url":"https://www.xiaohongshu.com/explore/p1",'
                         '"upvotes":null'
                         "}],"
                         '"recommended_action":"逐项核对领区材料要求，不要交虚假证明。"'
@@ -90,7 +93,7 @@ async def test_synthesizer_tolerates_fenced_json_and_control_chars(monkeypatch):
         content="日本签证被拒，代办材料没有按领区要求准备，在职证明也有问题。",
         author_pseudonym="用户A",
         author_id_hash="hash-a",
-        url="https://example.com/p1",
+        url="https://www.xiaohongshu.com/explore/p1",
     )
 
     result = await synthesizer_node(_state_with_filtered_post(post))
@@ -125,7 +128,7 @@ async def test_synthesizer_repairs_malformed_json_once(monkeypatch):
                     '"platform":"xhs",'
                     '"author_pseudonym":"用户A",'
                     '"excerpt":"代办材料没有按领区要求准备",'
-                    '"url":"https://example.com/p1",'
+                    '"url":"https://www.xiaohongshu.com/explore/p1",'
                     '"upvotes":null'
                     "}],"
                     '"recommended_action":"逐项核对领区材料要求，不要交虚假证明。"'
@@ -143,7 +146,7 @@ async def test_synthesizer_repairs_malformed_json_once(monkeypatch):
         content="日本签证被拒，代办材料没有按领区要求准备，在职证明也有问题。",
         author_pseudonym="用户A",
         author_id_hash="hash-a",
-        url="https://example.com/p1",
+        url="https://www.xiaohongshu.com/explore/p1",
     )
 
     result = await synthesizer_node(_state_with_filtered_post(post))
@@ -176,7 +179,7 @@ async def test_synthesizer_attaches_clarification_questions(monkeypatch):
                         '"platform":"xhs",'
                         '"author_pseudonym":"用户A",'
                         '"excerpt":"在职证明也有问题",'
-                        '"url":"https://example.com/p1",'
+                        '"url":"https://www.xiaohongshu.com/explore/p1",'
                         '"upvotes":null'
                         "}],"
                         '"recommended_action":"按自身职业和流水情况核对材料。"'
@@ -195,7 +198,7 @@ async def test_synthesizer_attaches_clarification_questions(monkeypatch):
         content="日本签证被拒，代办材料没有按领区要求准备，在职证明也有问题。",
         author_pseudonym="用户A",
         author_id_hash="hash-a",
-        url="https://example.com/p1",
+        url="https://www.xiaohongshu.com/explore/p1",
     )
     state = _state_with_filtered_post(post)
     state["clarification_assessment"] = ClarificationAssessment(
@@ -241,7 +244,7 @@ async def test_synthesizer_tolerates_citation_without_excerpt_key(monkeypatch):
                         '"platform":"xhs",'
                         '"author_pseudonym":"用户A",'
                         '"quote":"代办材料没有按领区要求准备",'
-                        '"url":"https://example.com/p1"'
+                        '"url":"https://www.xiaohongshu.com/explore/p1"'
                         "}],"
                         '"recommended_action":"逐项核对领区材料要求。"'
                         "}]} "
@@ -261,9 +264,202 @@ async def test_synthesizer_tolerates_citation_without_excerpt_key(monkeypatch):
         content="日本签证被拒，代办材料没有按领区要求准备。",
         author_pseudonym="用户A",
         author_id_hash="hash-a",
-        url="https://example.com/p1",
+        url="https://www.xiaohongshu.com/explore/p1",
     )
 
     result = await synthesizer_node(_state_with_filtered_post(post))
 
     assert result["report"].sections[0].citations[0].excerpt == "代办材料没有按领区要求准备"
+
+
+@pytest.mark.asyncio
+async def test_synthesizer_passes_and_parses_web_evidence(monkeypatch):
+    class WebEvidenceLLM:
+        def __init__(self):
+            self.messages = []
+
+        async def ainvoke(self, messages):
+            self.messages = messages
+            return type(
+                "Resp",
+                (),
+                {
+                    "content": (
+                        "{"
+                        '"title":"日本签证避雷",'
+                        '"summary":"用户经验和官方材料口径需要分开看。",'
+                        '"sections":[{'
+                        '"heading":"材料真实性和官方清单",'
+                        '"risk_level":"high",'
+                        '"description":"UGC 提到代办材料风险，网页材料补充了官方材料清单。",'
+                        '"citations":[{'
+                        '"platform":"xhs",'
+                        '"author_pseudonym":"用户A",'
+                        '"excerpt":"代办材料没有按领区要求准备",'
+                        '"url":"https://www.xiaohongshu.com/explore/p1"'
+                        "}],"
+                        '"web_citations":[{'
+                        '"source_name":"使领馆示例页",'
+                        '"source_type":"official",'
+                        '"title":"日本签证材料说明",'
+                        '"excerpt":"官方材料清单和照片规格需要核对",'
+                        '"url":"https://example.com/official",'
+                        '"trust_score":0.95'
+                        "}],"
+                        '"recommended_action":"先核对官方材料清单，再判断代办建议是否可靠。"'
+                        "}]} "
+                    )
+                },
+            )()
+
+    llm = WebEvidenceLLM()
+    monkeypatch.setattr("greenflags.agents.synthesizer.get_llm", lambda *_args, **_kwargs: llm)
+
+    post = Post(
+        platform=Platform.XHS,
+        post_id="p1",
+        title="日本签证避雷",
+        content="日本签证被拒，代办材料没有按领区要求准备。",
+        author_pseudonym="用户A",
+        author_id_hash="hash-a",
+        url="https://www.xiaohongshu.com/explore/p1",
+    )
+    state = _state_with_filtered_post(post)
+    state["web_corpus"] = WebCorpus(
+        documents=[
+            WebDocument(
+                url="https://example.com/official",
+                title="日本签证材料说明",
+                source_name="使领馆示例页",
+                source_type=WebSourceType.OFFICIAL,
+                snippet="官方材料清单",
+                content="官方材料清单和照片规格需要核对。",
+                fetched_at="2026-06-19T00:00:00+00:00",
+                trust_score=0.95,
+            )
+        ]
+    )
+
+    result = await synthesizer_node(state)
+    user_message = llm.messages[1]["content"]
+
+    assert "Web evidence:" in user_message
+    assert "日本签证材料说明" in user_message
+    assert result["report"].web_sources_used == 1
+    assert result["report"].sections[0].web_citations[0].source_type == WebSourceType.OFFICIAL
+
+
+@pytest.mark.asyncio
+async def test_synthesizer_recovers_misclassified_web_citations(monkeypatch):
+    class MisclassifiedWebLLM:
+        async def ainvoke(self, _messages):
+            return type(
+                "Resp",
+                (),
+                {
+                    "content": (
+                        "{"
+                        '"title":"NBA门票避雷",'
+                        '"summary":"网页来源被误放进 citations 时也不应崩溃。",'
+                        '"sections":[{'
+                        '"heading":"购票渠道",'
+                        '"risk_level":"medium",'
+                        '"description":"第三方票务存在加价风险。",'
+                        '"citations":[{'
+                        '"platform":"globalgameguide",'
+                        '"author_pseudonym":"Global Game Guide",'
+                        '"excerpt":"只通过官方渠道购票更安全",'
+                        '"url":"https://example.com/nba-tickets"'
+                        "}],"
+                        '"web_citations":[],'
+                        '"recommended_action":"优先使用官方票务渠道。"'
+                        "}]} "
+                    )
+                },
+            )()
+
+    monkeypatch.setattr(
+        "greenflags.agents.synthesizer.get_llm",
+        lambda *_args, **_kwargs: MisclassifiedWebLLM(),
+    )
+
+    state = _state_with_filtered_post(
+        Post(
+            platform=Platform.XHS,
+            post_id="p1",
+            title="NBA门票避雷",
+            content="第三方票务加价很严重。",
+            author_pseudonym="用户A",
+            author_id_hash="hash-a",
+            url="https://www.xiaohongshu.com/explore/p1",
+        )
+    )
+    state["web_corpus"] = WebCorpus(
+        documents=[
+            WebDocument(
+                url="https://example.com/nba-tickets",
+                title="NBA ticket guide",
+                source_name="globalgameguide",
+                source_type=WebSourceType.BLOG,
+                snippet="只通过官方渠道购票更安全",
+                content="只通过官方渠道购票更安全。",
+                fetched_at="2026-06-19T00:00:00+00:00",
+                trust_score=0.6,
+            )
+        ]
+    )
+
+    result = await synthesizer_node(state)
+
+    assert result["report"].sections[0].citations == []
+    assert len(result["report"].sections[0].web_citations) == 1
+    assert result["report"].sections[0].web_citations[0].source_name == "globalgameguide"
+
+
+@pytest.mark.asyncio
+async def test_synthesizer_drops_platform_citation_with_wrong_domain(monkeypatch):
+    class WrongDomainCitationLLM:
+        async def ainvoke(self, _messages):
+            return type(
+                "Resp",
+                (),
+                {
+                    "content": (
+                        "{"
+                        '"title":"日本签证社保避雷",'
+                        '"summary":"错误域名不应作为 UGC citation 通过。",'
+                        '"sections":[{'
+                        '"heading":"社保断缴",'
+                        '"risk_level":"medium",'
+                        '"description":"网页资料被模型误标成微博引用。",'
+                        '"citations":[{'
+                        '"platform":"weibo",'
+                        '"author_pseudonym":"某博客",'
+                        '"excerpt":"上海领区相对更看重社保连续性",'
+                        '"url":"https://www.sohu.com/a/996026701_122224263"'
+                        "}],"
+                        '"web_citations":[],'
+                        '"recommended_action":"核对领区材料要求。"}]}'
+                    )
+                },
+            )()
+
+    monkeypatch.setattr(
+        "greenflags.agents.synthesizer.get_llm",
+        lambda *_args, **_kwargs: WrongDomainCitationLLM(),
+    )
+    state = _state_with_filtered_post(
+        Post(
+            platform=Platform.XHS,
+            post_id="p1",
+            title="日本签证社保避雷",
+            content="社保断缴要补材料。",
+            author_pseudonym="用户A",
+            author_id_hash="hash-a",
+            url="https://www.xiaohongshu.com/explore/p1",
+        )
+    )
+
+    result = await synthesizer_node(state)
+
+    assert result["report"].sections[0].citations == []
