@@ -4,9 +4,11 @@ import structlog
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+from greenflags.api.auth import router as auth_router
 from greenflags.api.chat import router as chat_router
 from greenflags.api.eval import router as eval_router
 from greenflags.api.health import router as health_router
+from greenflags.api.sessions import router as sessions_router
 from greenflags.config import get_settings
 
 logger = structlog.get_logger(__name__)
@@ -30,7 +32,9 @@ def create_app() -> FastAPI:
     )
 
     app.include_router(health_router)
+    app.include_router(auth_router, prefix="/api")
     app.include_router(chat_router, prefix="/api")
+    app.include_router(sessions_router, prefix="/api")
     app.include_router(eval_router, prefix="/api/eval")
 
     @app.on_event("startup")
