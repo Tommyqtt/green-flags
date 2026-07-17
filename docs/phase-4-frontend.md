@@ -78,6 +78,13 @@ Before scaffolding anything, pin down exactly what the backend emits. From `api/
 | `final_report` | full `Report` JSON (`title`, `summary`, `sections[]`) | structured report |
 | `error` | `{ "message": "…" }` | error toast |
 
+Additional current events/fields:
+
+| `type` / field | Meaning |
+| --- | --- |
+| `auth_required` | Platform login/session must be refreshed before crawl can run. Payload includes `platforms`, `login_endpoint_template`, and `workspace`. |
+| `payload.workspace` | Present on `auth_required` and `final_report`; includes `session_id`, `topic_id`, and `run_id`. Persist `topic_id` and send it back as `options.topic_id` for follow-up questions on the same 避雷 idea. |
+
 ```bash
 # Watch the raw stream once, by hand, so you trust the shapes:
 curl -N -s -X POST localhost:8000/api/chat \
