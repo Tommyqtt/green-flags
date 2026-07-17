@@ -18,12 +18,15 @@ Use this table before trusting a tool in production or demos.
 | `search_xhs` | Yes | **Yes** | Single keyword → one browser session |
 | `search_xhs_batch` | Yes | **Yes** | Multiple keywords → one browser session (preferred for agents) |
 | `get_xhs_post_detail` | Yes | **No** (stub) | Alias for XHS `get_post_detail`; implement in Phase 2 Step 3 |
-| `search_zhihu` | Yes | **No** | Returns `[]`; `platform_not_yet_implemented` |
-| `search_tieba` | Yes | **No** | Returns `[]` |
+| `search_zhihu` / `search_zhihu_batch` | Yes | **Yes** | Browser-backed keyword search |
+| `search_tieba` / `search_tieba_batch` | Yes | **Yes** | Browser-backed keyword search |
+| `search_weibo` / `search_weibo_batch` | Yes | **Yes** | Browser-backed keyword search |
 | `search_bilibili` | Yes | **No** | Returns `[]` |
 | `get_post_detail` | Yes | **No** (stub) | Returns `null` for all platforms |
-| `get_comments` | Yes | **No** (stub) | Returns `[]` for all platforms |
-| `health_check` | Yes | **Partial** | Today: `ok` if `third_party/MediaCrawler` exists, not real auth probe |
+| `get_comments` | Yes | **Yes** | XHS, Zhihu, Tieba, and Weibo detail-comment crawl |
+| `check_auth` | Yes | **Yes** | Active platform `pong()` or configured-only inspection |
+| `login_qrcode` | Yes | **Yes** | Explicit visible QR flow followed by active validation |
+| `health_check` | Yes | **Yes** | Lightweight configured/session-file readiness; does not actively probe |
 
 **Phase 2 goal:** Move every row to “Adapter wired” for XHS first (`get_comments`, `get_post_detail`), then Zhihu/Tieba search, then truthful `health_check`.
 
@@ -60,6 +63,7 @@ These are read by the adapter (`mediacrawler_adapter.py`) and/or the MCP client 
 | `MEDIACRAWLER_XHS_COOKIE` | empty | If set → cookie login; else QR login on first run |
 | `MEDIACRAWLER_ZHIHU_COOKIE` | empty | Phase 2 — Zhihu auth |
 | `MEDIACRAWLER_TIEBA_COOKIE` | empty | Phase 2 — Tieba auth |
+| `MEDIACRAWLER_WEIBO_COOKIE` | empty | Weibo auth |
 
 Cookies and Playwright user data live under repo `data/` (gitignored). See `docs/mediacrawler-setup.md`.
 
@@ -418,7 +422,7 @@ Probe which platforms are ready **without** running a full crawl.
 | | |
 | --- | --- |
 | **Purpose** | Pre-flight for Claude Desktop / ops / debugging |
-| **Implementation** | **Partial** — path existence only |
+| **Implementation** | Lightweight only: code path plus configured cookie/saved profile presence |
 
 **Parameters:** none
 
@@ -436,7 +440,14 @@ Probe which platforms are ready **without** running a full crawl.
 }
 ```
 
-**Phase 2 target:** Per-platform checks for cookie/session + stub vs live adapter branch.
+The response also includes an `auth` object with configured-only details. Use
+`check_auth(platform, active=true)` when the distinction between a present and
+platform-accepted session matters. `check_auth` never starts QR login.
+
+Statuses from `check_auth` are `authenticated`, `expired`, `missing`, `stub`,
+`probe_failed`, or `configured` for a configured-only check. Use
+`login_qrcode(platform)` explicitly to refresh a session; it performs an active
+re-probe before returning `authenticated`.
 
 **Failure:** Individual platform keys become `"error: …"`; top-level `status` stays `"ok"` unless the server itself is broken.
 

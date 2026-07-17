@@ -28,7 +28,8 @@ Mainstream LLMs (ChatGPT, Perplexity) have weak coverage on Chinese UGC platform
 2. **Searches** — crawls Xiaohongshu, Zhihu, and Tieba posts **and their comments** (the real signal)
 3. **Filters** — removes promotional / spam content via an LLM classifier
 4. **Synthesizes** — produces a well-designed Markdown report with evidence stats, risk tables, verbatim citations, and source links
-5. **Reflects** — self-evaluates coverage and loops back if the report is incomplete
+5. **Remembers locally** — saves the session, topic, short evidence excerpts, and reports so follow-up questions can deepen the same 避雷 idea
+6. **Reflects** — self-evaluates coverage and loops back if the report is incomplete
 
 ## Demo
 
@@ -40,6 +41,8 @@ Mainstream LLMs (ChatGPT, Perplexity) have weak coverage on Chinese UGC platform
 ```
 User Query
    │
+[Research Workspace] → session/topic context + prior evidence
+   │
 [Planner] → search plan (keywords × platforms)
    │
 [Searcher] (parallel MCP calls) → posts + comments
@@ -50,7 +53,7 @@ User Query
    │
 [Reflector] → sufficient? → loop back to Planner : render final
    │
-[Markdown Renderer] → final .md report with stats, risk matrix, citations
+[Workspace + Markdown Renderer] → local evidence snapshot + final .md report
 ```
 
 Full architecture doc: [`docs/architecture.md`](docs/architecture.md)
@@ -67,6 +70,7 @@ Full architecture doc: [`docs/architecture.md`](docs/architecture.md)
 | MCP server | FastMCP |
 | Crawler | MediaCrawler (Playwright) |
 | Cache | Redis 7 |
+| Workspace DB | SQLite |
 | Vector DB | Qdrant |
 | Tracing | LangSmith + OpenTelemetry |
 
@@ -132,6 +136,14 @@ uv sync
 uv run python -m greenflags ask "我想避雷办理日本签证"
 ```
 
+Before a live crawl, Green Flags actively validates each requested platform
+session. Inspect or refresh login state manually with:
+
+```bash
+uv run python -m greenflags auth status --platforms xhs,zhihu,tieba,weibo
+uv run python -m greenflags auth login weibo
+```
+
 To save the final report as a Markdown file:
 
 ```bash
@@ -140,6 +152,9 @@ uv run python -m greenflags ask "我想避雷办理日本签证" --output-md rep
 
 Every delivered report is also audit-stored automatically under `REPORT_AUDIT_DIR`
 (`./data/reports` by default) as a Markdown file plus a JSON sidecar.
+API chat turns are also stored in the local research workspace (`WORKSPACE_DB_PATH`,
+default `./data/greenflags-workspace.sqlite3`). By default the workspace keeps
+metadata plus short excerpts for follow-up context, not full raw crawled content.
 
 ### 6. Run (Streamlit UI)
 

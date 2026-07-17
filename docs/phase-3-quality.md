@@ -14,6 +14,7 @@
 | Real LLM batch Filter (heuristic + classifier + rerank) | Next.js streaming UI (Phase 4) |
 | Cyclic reflection loop (`reflector → planner`) with hard cap | PulseMCP / blog launch (Phase 5) |
 | Qdrant Embedder step: dedup near-duplicate comments | Cross-encoder rerank, Cohere |
+| Local research workspace: sessions, topics, runs, evidence excerpts, follow-up context | Matrix/analytics dashboards |
 | Eval dataset v1 (30+ queries, 5–8 domains) | Human-rated gold labels at scale |
 | LLM-as-judge runner + metrics in SQLite | Real-time eval dashboards |
 | Nightly CI eval on a frozen 10-query subset | Multi-model A/B harness |
@@ -29,6 +30,8 @@ planner → searcher → filter → [embedder/dedup] → synthesizer → reflect
 ```
 
 Phase 1 ran this graph with Filter and Reflector short-circuited to passthroughs. Phase 3 makes both real and adds the dedup step the Synthesizer benefits from.
+
+The `/api/chat` entrypoint also persists each turn to the local research workspace. Follow-up questions load prior topic evidence into Planner/Synthesizer context, and every completed run saves its plan, evidence snapshot, report payload, and assistant turn. This is not a matrix/analytics feature; it is the durable topic layer needed before deeper UI polish.
 
 ---
 

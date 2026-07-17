@@ -69,6 +69,24 @@ python main.py --platform tieba --lt qrcode --type search --keywords "test"
 Scan the QR code with the corresponding app on your phone. After login succeeds,
 MediaCrawler saves your browser session cookies. These persist in the browser data dir.
 
+Green Flags can actively distinguish a configured credential from a session
+that the platform still accepts:
+
+```bash
+cd green-flags
+uv run python -m greenflags auth status --platforms xhs,zhihu,tieba,weibo
+```
+
+This check never opens a QR prompt. To refresh a rejected session deliberately:
+
+```bash
+uv run python -m greenflags auth login xhs
+```
+
+Normal `greenflags ask` runs perform the same active check after the report
+cache misses. The CLI offers QR recovery; API requests return an
+`auth_required` event so unattended servers never block waiting for a scan.
+
 **Why a new Chrome window opens every run (and when you still need QR):**
 
 With `CDP_CONNECT_EXISTING = False`, MediaCrawler launches a fresh Chrome window on each run. That is expected — login reuse comes from the saved profile on disk, not from reusing the same window.

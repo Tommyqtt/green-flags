@@ -143,7 +143,7 @@ This is a **portfolio / résumé project**, NOT a commercial product. Optimizati
 │       Playwright-based, headless Chrome                    │
 └──────────────────────────────────────────────────────────┘
 
-                    Supporting Services:
+Supporting Services:
 ┌──────────────┬───────────────┬──────────────┬─────────────┐
 │    Redis     │   SQLite      │   Qdrant     │  LangSmith  │
 │ task queue + │ session log + │ embedding    │  tracing    │
@@ -151,12 +151,17 @@ This is a **portfolio / résumé project**, NOT a commercial product. Optimizati
 └──────────────┴───────────────┴──────────────┴─────────────┘
 ```
 
+**2026-07 workspace amendment:** SQLite is now the local research workspace, not only an eval/session log. It stores `sessions`, `topics`, `messages`, `runs`, and `evidence_items` so follow-up questions can reuse prior topic evidence and attach deeper crawls to the same research idea.
+
 ### 3.2 Data Flow
 
 ```
 User query
-   │
-   ▼
+│
+▼
+[Workspace] creates/loads session + topic, saves user turn, loads prior evidence context
+│
+▼
 [Planner] → generates search plan: { platforms: [...], keywords: [...], depth: int }
    │
    ▼
@@ -176,6 +181,9 @@ User query
    │
    ▼
 [Reflector] → evaluates sufficiency. If insufficient → loop back to Planner with new keywords
+   │
+   ▼
+[Workspace] saves plan, evidence snapshot, report artifact, assistant turn
    │
    ▼
 Final report streamed to user
@@ -945,6 +953,9 @@ LANGSMITH_PROJECT=avoidpit-agent
 REDIS_URL=redis://localhost:6379
 QDRANT_URL=http://localhost:6333
 SQLITE_PATH=./data/avoidpit.db
+WORKSPACE_DB_PATH=./data/greenflags-workspace.sqlite3
+WORKSPACE_EVIDENCE_RETENTION=excerpt # metadata | excerpt
+WORKSPACE_EVIDENCE_EXCERPT_CHARS=240
 
 # MCP
 MCP_SERVER_PATH=./mcp-server

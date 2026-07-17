@@ -1,95 +1,93 @@
 # Architecture — Green Flags Agent
 
-> Living document — update as the system evolves.  
-> Full spec lives in `../AvoidPit-Agent-SPEC.md` (historical, pre-rename).
+> Living document. The historical full spec remains in `../AvoidPit-Agent-SPEC.md`.
 
 ## System Diagram
 
-```
+```text
 User (Browser / CLI)
-        │
         │ HTTP/SSE
         ▼
-┌─────────────────────────┐
-│  Frontend: Streamlit    │  Phase 1–3
-│  (Next.js in Phase 4)   │
-└─────────────────────────┘
-        │ POST /api/chat (SSE)
+Frontend: Streamlit now, Next.js later
+        │ POST /api/chat
         ▼
-┌─────────────────────────┐
-│  FastAPI Backend         │
-│  backend/src/greenflags/│
-└─────────────────────────┘
-        │ invoke
-        ▼
-┌─────────────────────────────────────────────────────────┐
-│  LangGraph Multi-Agent Orchestrator                      │
-│                                                          │
-│  planner → searcher → filter → synthesizer → reflector  │
-│       ▲                                          │       │
-│       └──────────── (reflection loop) ───────────┘       │
-└─────────────────────────────────────────────────────────┘
-        │ MCP protocol (stdio / SSE)
-        ▼
-┌─────────────────────────┐
-│  MCP Server              │
-│  mcp-server/             │
-│  (FastMCP)               │
-└─────────────────────────┘
+FastAPI Backend
+        │
+        ├─ Research Workspace (SQLite)
+        │    sessions · topics · messages · runs · evidence excerpts · reports
         │
         ▼
-┌─────────────────────────┐
-│  MediaCrawler            │
-│  (Playwright, headless)  │
-└─────────────────────────┘
+LangGraph Multi-Agent Orchestrator
 
-Supporting:
-  Redis    — task queue + 24h response cache
-  SQLite   — session log + eval results
-  Qdrant   — comment embeddings (Phase 3)
-  LangSmith — LLM call tracing
+clarifier → planner → searcher → web_searcher → filter → embedder → synthesizer → reflector
+              ▲                                                             │
+              └────────────── should_loop, with prior topic context ────────┘
+
+        │ MCP protocol (stdio / SSE)
+        ▼
+media-crawler-mcp
+        │
+        ▼
+MediaCrawler / Playwright
 ```
 
-## Agent Roles
+Supporting services:
 
-| Agent | Model | Responsibility |
-|---|---|---|
-| Planner | deepseek-chat | Query → SearchPlan (keywords × platforms) |
-| Searcher | — (MCP calls) | Execute plan, fetch posts + comments |
-| Filter | deepseek-chat | Remove ads/spam via LLM classifier |
-| Synthesizer | deepseek-chat (dev) / claude-3-5-sonnet (demo) | Corpus → structured report with citations |
-| Reflector | deepseek-chat | Evaluate quality, decide whether to loop |
+| Component | Role |
+|---|---|
+| SQLite workspace | Durable local sessions, topics, turns, research runs, report artifacts, and short evidence excerpts |
+| Redis | 24h report cache |
+| Qdrant | Comment embeddings and dedup/retrieval payloads tagged by session/topic/run |
+| LangSmith / logs | LLM and agent observability |
 
 ## Data Flow
 
-```
+```text
 user_query
-    └→ [Planner]      → SearchPlan
-    └→ [Searcher]     → RawCorpus (posts + comments)
-    └→ [Cache check]  → cache hit? return immediately
-    └→ [Filter]       → FilteredCorpus
-    └→ [Synthesizer]  → Report (with citations)
-    └→ [Reflector]    → ReflectionDecision
-         ├── sufficient? → stream report to user
-         └── gaps found? → loop back to Planner (max 2 iterations)
+  └→ [Workspace] create/load session + topic, save user turn, load prior evidence context
+  └→ [Cache check] return cached report if present, still save turn/run artifact
+  └→ [Clarifier] identify missing details and assumed scope
+  └→ [Planner] SearchPlan informed by query + prior topic evidence + reflection gaps
+  └→ [Searcher] RawCorpus from MCP crawler tools
+  └→ [Web Searcher] WebCorpus for official/process evidence when needed
+  └→ [Filter] FilteredCorpus
+  └→ [Embedder] semantic dedup, Qdrant payload upsert
+  └→ [Synthesizer] Report with UGC citations and separate web citations
+  └→ [Reflector] sufficient? loop to Planner if not
+  └→ [Workspace] save plan, evidence snapshot, report payload, assistant turn
+  └→ stream final report
 ```
+
+## Research Workspace
+
+The workspace makes Green Flags session-first instead of one-shot only. A broad chat like `留学中介怎么避雷` creates a topic. Follow-up turns such as `重点看看退款条款` reuse prior topic evidence and save new crawled posts/comments under the same topic.
+
+Tables are local SQLite:
+
+| Table | Purpose |
+|---|---|
+| `sessions` | One chat workspace |
+| `topics` | A research idea inside a session |
+| `messages` | User/assistant turns |
+| `runs` | Each graph/crawl/report execution |
+| `evidence_items` | Post/comment/web metadata, hashes, and retained excerpts |
+
+Retention defaults to `WORKSPACE_EVIDENCE_RETENTION=excerpt`, which stores metadata plus short local excerpts for follow-up context. Set `metadata` to keep hashes/URLs/metadata only. The workspace is local-only and does not change the project’s non-commercial/non-redistribution constraint.
 
 ## Key Design Decisions
 
-### Why MCP for the crawler layer?
-Makes the crawler reusable by any MCP client (Claude Desktop, Cursor, etc.),
-without the agent needing to know Playwright details. Also publishable separately
-to PulseMCP marketplace.
+### Why Add Workspace Persistence?
 
-### Why LangGraph over a simple ReAct loop?
-Cyclic graphs + typed state make the reflection loop clean to implement and debug.
-LangGraph's checkpoint support enables future multi-turn conversations.
+The old flow treated each `/api/chat` request as a fresh research job, with only LangGraph thread memory and report audit files. The workspace promotes the conversation/topic to the durable object, so later questions can deepen the same pitfall idea and attach new evidence to previous findings.
 
-### Why DeepSeek for most nodes?
-Cost: ~¥0.004/1K tokens vs ¥0.05+ for GPT-4. For Planner/Filter/Reflector this
-quality trade-off is acceptable. Synthesizer uses Claude in demo mode only.
+### Why Not Implement a Correlation/Risk Matrix Now?
 
-### Why comments are more valuable than posts
-Post bodies are often curated / promotional. Comment sections contain raw user
-experiences, including specific pitfall details the post author may not have
-mentioned. The Searcher fetches comments for the top 5 posts per keyword.
+The current refactor is limited to persistent research sessions, saved evidence, and follow-up-aware crawling/synthesis. Matrix-style analytics are deliberately out of scope for this pass.
+
+### Why MCP Crawler Layer?
+
+The backend never imports MediaCrawler directly. It calls normalized MCP tools, which keeps crawler/platform code reusable and easier to demonstrate independently.
+
+### Why Separate UGC and Web Evidence?
+
+UGC comments/posts capture lived experience. Web evidence captures official rules, policies, and process constraints. The schema and report renderer keep those citation types separate so anecdotes do not become policy claims.
