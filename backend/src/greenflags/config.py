@@ -70,22 +70,39 @@ class Settings(BaseSettings):
     mediacrawler_xhs_cookie: str = ""
     mediacrawler_zhihu_cookie: str = ""
     mediacrawler_tieba_cookie: str = ""
+    mediacrawler_weibo_cookie: str = ""
     # 0 = batch all planner keywords in one browser run; 1 = debug with a single keyword
     mediacrawler_max_keywords_per_run: int = 0
     # 0 = trust the planner; positive values cap each keyword's crawl/readback budget
     mediacrawler_max_posts_per_keyword: int = 0
-    # Keep broken CDP launches from dominating reflected multi-platform runs.
-    mediacrawler_browser_launch_timeout: int = 15
+    # CDP Chrome startup can be slow on macOS when user-data dirs are warm.
+    mediacrawler_browser_launch_timeout: int = 60
     # Keep search fast by default; enable only for deeper single-platform crawls.
     mediacrawler_comments_during_search: bool = False
     mediacrawler_max_comments_per_note: int = 20
-    # 0 = skip backend get_comments fan-out after search
-    mediacrawler_fetch_comments_top_n: int = 0
+    # Fetch comments for the top-N XHS posts after search; 0 disables comment fan-out.
+    mediacrawler_fetch_comments_top_n: int = 5
 
     # ── Agent behaviour ───────────────────────────────────────────────────────
     max_iterations: int = 2
     default_platforms: str = "xhs,zhihu"
     cache_ttl_seconds: int = 86_400  # 24 hours
+    chat_auth_active_preflight: bool = False
+    auth_probe_timeout_seconds: float = 75.0
+
+    # ── Local research workspace ──────────────────────────────────────────────
+    workspace_db_path: str = "./data/greenflags-workspace.sqlite3"
+    workspace_evidence_retention: str = "excerpt"  # metadata | excerpt
+    workspace_evidence_excerpt_chars: int = 240
+
+    # ── Generic web search / WebRAG ───────────────────────────────────────────
+    web_search_enabled: bool = True
+    web_search_provider: str = "duckduckgo_html"  # duckduckgo_html | disabled
+    web_search_max_queries: int = 3
+    web_search_results_per_query: int = 3
+    web_search_max_documents: int = 6
+    web_search_timeout_seconds: float = 10.0
+    web_search_user_agent: str = "green-flags/0.1 (+https://github.com/)"
 
     # ── Rate limiting ─────────────────────────────────────────────────────────
     global_rate_limit_rpm: int = 20
