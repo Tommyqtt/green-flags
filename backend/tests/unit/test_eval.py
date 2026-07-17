@@ -8,6 +8,12 @@ import pytest
 
 from greenflags.eval.judges import score_report
 from greenflags.eval.runner import load_corpus_fixtures, run_cached_dataset, run_dataset
+from greenflags.eval.web_evidence import (
+    build_extractive_report,
+    compare_web_answer_coverage,
+    compare_web_evidence_coverage,
+    load_web_fixtures,
+)
 from greenflags.schemas import (
     Citation,
     FetchMetadata,
@@ -156,6 +162,54 @@ def test_load_corpus_fixtures_reads_ci_fixture():
     assert "jp_visa_001" in fixtures
     assert fixtures["jp_visa_001"].posts
     assert fixtures["jp_visa_001"].fetch_metadata.cache_hits == 1
+
+
+def test_load_web_fixtures_reads_web_impact_fixture():
+    fixtures = load_web_fixtures("web_impact_v1")
+
+    assert "jp_visa_web_001" in fixtures
+    assert fixtures["jp_visa_web_001"].documents
+    assert fixtures["jp_visa_web_001"].documents[0].source_type.value == "official"
+
+
+def test_compare_web_evidence_coverage_shows_positive_lift():
+    result = compare_web_evidence_coverage("web_impact_v1")
+
+    assert result["query_count"] == 3
+    assert result["mean_combined_coverage"] > result["mean_ugc_coverage"]
+    assert result["mean_coverage_delta"] > 0
+    assert result["improved_query_count"] == 3
+
+
+def test_build_extractive_report_uses_web_citations_for_web_only_topics():
+    dataset_item = {
+        "query": "我想避雷日本签证办理中常见踩坑点",
+        "expected_topics": ["材料造假", "官方材料清单"],
+    }
+    ugc = load_corpus_fixtures("web_impact_v1")["jp_visa_web_001"]
+    web = load_web_fixtures("web_impact_v1")["jp_visa_web_001"]
+
+    report = build_extractive_report(
+        query=dataset_item["query"],
+        expected_topics=dataset_item["expected_topics"],
+        ugc_corpus=ugc,
+        web_corpus=web,
+    )
+
+    official_section = next(section for section in report.sections if section.heading == "官方材料清单")
+    assert not official_section.citations
+    assert official_section.web_citations
+    assert official_section.web_citations[0].source_type.value == "official"
+
+
+def test_compare_web_answer_coverage_shows_positive_lift():
+    result = compare_web_answer_coverage("web_impact_v1")
+
+    assert result["query_count"] == 3
+    assert result["mean_combined_answer_coverage"] > result["mean_ugc_answer_coverage"]
+    assert result["mean_answer_coverage_delta"] > 0
+    assert result["improved_query_count"] == 3
+    assert all(row["combined_web_citations"] > 0 for row in result["rows"])
 
 
 @pytest.mark.asyncio

@@ -91,6 +91,42 @@ on:
   workflow_dispatch:
 ```
 
+## WebRAG Evidence-Pool Check
+
+This check is narrower than the LLM-as-judge report eval. It asks whether cached
+web evidence increases the expected-topic coverage available to the evidence
+pool before synthesis, and whether a deterministic cited answer built from that
+evidence covers more expected topics.
+
+Command:
+
+```bash
+uv run python -m greenflags eval-webrag-evidence \
+  --dataset web_impact_v1 \
+  --out data/eval/webrag-evidence-results.json
+
+uv run python -m greenflags eval-webrag-answer \
+  --dataset web_impact_v1 \
+  --out data/eval/webrag-answer-results.json
+```
+
+Local verification on 2026-06-19:
+
+| Dataset | Rows | UGC Coverage | UGC + Web Coverage | Delta | Improved Queries |
+|---|---:|---:|---:|---:|---:|
+| `web_impact_v1` | 3 | 0.40 | 1.00 | +0.60 | 3/3 |
+
+Deterministic answer artifact check:
+
+| Dataset | Rows | UGC Answer Coverage | UGC + Web Answer Coverage | Delta | Improved Queries |
+|---|---:|---:|---:|---:|---:|
+| `web_impact_v1` | 3 | 0.40 | 1.00 | +0.60 | 3/3 |
+
+Interpretation: this is evidence that WebRAG can improve both **evidence
+coverage** and deterministic **answer coverage** for topics where
+official/process information matters. It is not yet a live LLM A/B benchmark.
+See `docs/webrag-evidence.md`.
+
 ## Baseline (Phase 1, no filter/reflector)
 
 Baseline run: `phase1-passthrough` on dataset `v1` (10 queries), generated

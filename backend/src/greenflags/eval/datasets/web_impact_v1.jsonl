@@ -1,0 +1,3 @@
+{"id":"jp_visa_web_001","query":"我想避雷日本签证办理中常见踩坑点","expected_topics":["材料造假","代办机构","官方材料清单","领区管辖要求","照片规格"],"min_citations":4,"domain":"visa"}
+{"id":"rental_web_001","query":"在北京租房怎么避雷黑中介和合同坑","expected_topics":["黑中介","押金不退","租赁备案","合同示范文本","投诉渠道"],"min_citations":4,"domain":"rental"}
+{"id":"medical_web_001","query":"上海医美机构怎么避雷","expected_topics":["价格陷阱","术后纠纷","医疗机构执业许可证","医生执业资格","投诉渠道"],"min_citations":4,"domain":"medical"}
