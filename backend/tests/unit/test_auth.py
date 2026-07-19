@@ -82,7 +82,9 @@ async def test_chat_stream_stops_with_auth_required(monkeypatch):
     events = [json.loads(chunk.removeprefix("data: ")) for chunk in chunks if chunk != "data: [DONE]\n\n"]
     event_types = [event["type"] for event in events]
     assert event_types == [
+        "turn_ack",
         "turn_classified",
+        "route_decision",
         "goal_contract",
         "branch_start",
         "memory_used",

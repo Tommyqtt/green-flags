@@ -20,16 +20,17 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from greenflags.agents.chat_controller import (
-    build_chitchat_reply,
     build_conversation_memory,
     build_research_contract,
-    classify_turn,
 )
 from greenflags.agents.graph import build_graph, graph_invoke_config
 from greenflags.api.run_control import pause_run, register_run, unregister_run
 from greenflags.auth import auth_probe_failures, auth_required, check_platform_auth
 from greenflags.config import get_settings
 from greenflags.reporting import report_payload_with_markdown, write_report_audit_files
+from greenflags.routing.application import ChatTurnDispatcher
+from greenflags.routing.models import RoutingAction, SemanticIntent
+from greenflags.routing.supervisor import build_default_supervisor
 from greenflags.schemas import ApprovalDecision, ChatTurnIntent, TraceEventType
 from greenflags.storage.rag_index import (
     format_retrieved_context,
@@ -44,6 +45,7 @@ from greenflags.storage.research_workspace import ResearchWorkspaceStore
 logger = structlog.get_logger(__name__)
 router = APIRouter()
 settings = get_settings()
+turn_dispatcher = ChatTurnDispatcher(supervisor=build_default_supervisor())
 
 
 class ChatApproval(BaseModel):
@@ -60,15 +62,55 @@ class ChatOptions(BaseModel):
 
 
 class ChatRequest(BaseModel):
+    source_turn_id: str = ""
     session_id: str = ""
     query: str
     options: ChatOptions = Field(default_factory=ChatOptions)
+
+
+def _sse(event_type: str, payload: dict[str, Any]) -> str:
+    data = json.dumps({"type": event_type, "payload": payload}, ensure_ascii=False)
+    return f"data: {data}\n\n"
 
 
 async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
     """Run LangGraph pipeline and yield SSE-formatted events."""
 
     session_id = request.session_id or str(uuid.uuid4())
+    source_turn_id = request.source_turn_id.strip() or str(uuid.uuid4())
+    yield _sse(
+        "turn_ack",
+        {
+            "source_turn_id": source_turn_id,
+            "session_id": session_id,
+        },
+    )
+
+    dispatch = await turn_dispatcher.dispatch(query=request.query, session_id=session_id)
+    classification = dispatch.classification
+    decision = dispatch.decision
+    yield _sse(
+        TraceEventType.TURN_CLASSIFIED.value,
+        {
+            "intent": classification.semantic_intent.value,
+            "confidence": classification.confidence,
+            "candidate_subject": classification.candidate_subject,
+            "topic_relation": classification.topic_relation_hint.value,
+            "explicit_research_request": classification.explicit_research_request,
+            "classifier_version": classification.classifier_version,
+            "diagnostics": list(classification.diagnostics),
+        },
+    )
+    yield _sse("route_decision", decision.model_dump(mode="json"))
+
+    if decision.action is not RoutingAction.RUN_RESEARCH:
+        yield _sse(
+            TraceEventType.CHAT_REPLY.value,
+            {"message": dispatch.reply or decision.user_message},
+        )
+        yield "data: [DONE]\n\n"
+        return
+
     platform_list = sorted(p.strip() for p in request.options.platforms if p.strip())
     if not platform_list:
         platform_list = settings.default_platform_list
@@ -85,10 +127,10 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
         content=request.query,
     )
     workspace_context = await workspace.build_context(topic_id=topic.id)
-    turn_intent, intent_confidence, intent_reason = classify_turn(
-        request.query,
-        topic_id=request.options.topic_id,
-        memory=workspace_context,
+    turn_intent = (
+        ChatTurnIntent.EVIDENCE_EXPANSION
+        if classification.semantic_intent is SemanticIntent.EVIDENCE_EXPANSION
+        else ChatTurnIntent.NEW_RESEARCH_TOPIC
     )
     effective_deep_mode = request.options.deep_mode or (
         request.options.approval is not None
@@ -107,10 +149,6 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
     retrieved_plans = []
     retrieved_context_text = ""
     combined_evidence_context = workspace_context.summary
-
-    def _sse(event_type: str, payload: dict[str, Any]) -> str:
-        data = json.dumps({"type": event_type, "payload": payload}, ensure_ascii=False)
-        return f"data: {data}\n\n"
 
     def _payload_with_audit(payload: dict[str, Any], *, cache_hit: bool) -> dict[str, Any]:
         try:
@@ -210,47 +248,19 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
     register_run(run_id=run_id, session_id=session_id)
 
     try:
-        yield _sse(
-            TraceEventType.TURN_CLASSIFIED.value,
-            {
-                "intent": turn_intent.value,
-                "confidence": intent_confidence,
-                "reason": intent_reason,
-                "workspace": {
-                    "session_id": session_id,
-                    "topic_id": topic.id,
-                    "run_id": run_id,
-                },
-            },
-        )
-
-        if turn_intent == ChatTurnIntent.CHITCHAT:
-            message = build_chitchat_reply()
-            await workspace.complete_run(run_id=run_id, report=None, status="chitchat")
-            await workspace.record_message(
-                session_id=session_id,
-                topic_id=topic.id,
-                role="assistant",
-                content=message,
-            )
-            yield _sse(TraceEventType.CHAT_REPLY.value, {"message": message})
-            yield "data: [DONE]\n\n"
-            return
-
         yield _sse(TraceEventType.GOAL_CONTRACT.value, research_contract.model_dump(mode="json"))
         yield _sse(
             TraceEventType.BRANCH_START.value,
             {"name": "rag_memory", "topic_id": topic.id},
         )
-        if turn_intent != ChatTurnIntent.UNSUPPORTED:
-            retrieved_evidence, retrieved_reports, retrieved_plans = await retrieve_relevant_context(
-                query=request.query,
-                topic_id=topic.id,
-            )
-            retrieved_context_text = format_retrieved_context(retrieved_evidence)
-            combined_evidence_context = "\n".join(
-                part for part in (workspace_context.summary, retrieved_context_text) if part
-            )
+        retrieved_evidence, retrieved_reports, retrieved_plans = await retrieve_relevant_context(
+            query=request.query,
+            topic_id=topic.id,
+        )
+        retrieved_context_text = format_retrieved_context(retrieved_evidence)
+        combined_evidence_context = "\n".join(
+            part for part in (workspace_context.summary, retrieved_context_text) if part
+        )
         conversation_memory = build_conversation_memory(
             topic_id=topic.id,
             workspace_context=workspace_context,
@@ -288,19 +298,6 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
             )
         for approval in research_contract.approval_required:
             yield _sse(TraceEventType.APPROVAL_REQUIRED.value, approval.model_dump(mode="json"))
-
-        if turn_intent == ChatTurnIntent.UNSUPPORTED:
-            message = "This request is outside Green Flags' local UGC pitfall research scope."
-            await workspace.complete_run(run_id=run_id, report=None, status="unsupported")
-            await workspace.record_message(
-                session_id=session_id,
-                topic_id=topic.id,
-                role="assistant",
-                content=message,
-            )
-            yield _sse(TraceEventType.ERROR.value, {"message": message, "retryable": False})
-            yield "data: [DONE]\n\n"
-            return
 
         # ── Cache check ───────────────────────────────────────────────────────
         cached = await get_cached_report(request.query, platform_list)

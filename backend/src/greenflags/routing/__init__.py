@@ -1,5 +1,6 @@
 """Typed, side-effect-free routing control plane."""
 
+from greenflags.routing.application import ChatTurnDispatcher, TurnDispatch
 from greenflags.routing.models import (
     MemoryAssessment,
     MemoryState,
@@ -21,6 +22,7 @@ from greenflags.routing.supervisor import (
 )
 
 __all__ = [
+    "ChatTurnDispatcher",
     "MemoryAssessment",
     "MemoryState",
     "LiteLLMNoToolsBackend",
@@ -34,6 +36,7 @@ __all__ = [
     "SemanticIntent",
     "TopicRelation",
     "TurnClassification",
+    "TurnDispatch",
     "TurnSupervisor",
     "build_default_supervisor",
 ]
