@@ -13,10 +13,18 @@ from greenflags.routing.models import (
     TurnClassification,
 )
 from greenflags.routing.policy import RoutingPolicy
+from greenflags.routing.supervisor import (
+    LiteLLMNoToolsBackend,
+    NoToolsClassifierBackend,
+    TurnSupervisor,
+    build_default_supervisor,
+)
 
 __all__ = [
     "MemoryAssessment",
     "MemoryState",
+    "LiteLLMNoToolsBackend",
+    "NoToolsClassifierBackend",
     "PolicyInput",
     "ReasonCode",
     "ResolvedContext",
@@ -26,4 +34,6 @@ __all__ = [
     "SemanticIntent",
     "TopicRelation",
     "TurnClassification",
+    "TurnSupervisor",
+    "build_default_supervisor",
 ]
