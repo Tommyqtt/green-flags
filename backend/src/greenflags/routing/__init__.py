@@ -23,6 +23,12 @@ from greenflags.routing.models import (
     TurnClassification,
 )
 from greenflags.routing.policy import RoutingPolicy
+from greenflags.routing.research_entry import (
+    AuthorizedResearchCommand,
+    ChatPolicyGrantFactory,
+    ExplicitInvocationGrantFactory,
+    ResearchEntryFacade,
+)
 from greenflags.routing.scope_transitions import (
     ScopeTransitionRepository,
     ScopeTransitionService,
@@ -37,18 +43,22 @@ from greenflags.routing.supervisor import (
 
 __all__ = [
     "ChatTurnDispatcher",
+    "AuthorizedResearchCommand",
+    "ChatPolicyGrantFactory",
     "CONTROL_SCOPE",
     "ClarificationCorrelation",
     "ClarificationRepository",
     "ClarificationService",
     "ConsumeOutcome",
     "CorrelationStatus",
+    "ExplicitInvocationGrantFactory",
     "MemoryAssessment",
     "MemoryState",
     "LiteLLMNoToolsBackend",
     "NoToolsClassifierBackend",
     "PolicyInput",
     "ReasonCode",
+    "ResearchEntryFacade",
     "ResolvedContext",
     "RouteDecision",
     "RoutingAction",

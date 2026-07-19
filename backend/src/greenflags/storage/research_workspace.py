@@ -222,21 +222,33 @@ class ResearchWorkspaceStore:
         query: str,
         platforms: list[str],
         mode: str,
+        run_id: str | None = None,
     ) -> str:
         now = _now_iso()
-        run_id = _stable_id("run", session_id, topic_id, now, query)
+        run_id = run_id or _stable_id("run", session_id, topic_id, now, query)
+        platforms_json = _json_dumps(platforms)
+        expected = (session_id, topic_id, query, mode, platforms_json)
         async with aiosqlite.connect(self.db_path) as db:
             await db.execute(
                 """
-                INSERT INTO runs(
+                INSERT OR IGNORE INTO runs(
                     id, session_id, topic_id, query, mode, platforms_json,
                     status, created_at
                 )
                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
-                (run_id, session_id, topic_id, query, mode, _json_dumps(platforms), "running", now),
+                (run_id, *expected, "running", now),
+            )
+            rows = await db.execute_fetchall(
+                """
+                SELECT session_id, topic_id, query, mode, platforms_json
+                FROM runs WHERE id=?
+                """,
+                (run_id,),
             )
             await db.commit()
+        if not rows or tuple(rows[0]) != expected:
+            raise ValueError(f"run_id {run_id!r} is already bound to different inputs")
         return run_id
 
     async def save_plan(self, *, run_id: str, plan: SearchPlan | None) -> None:

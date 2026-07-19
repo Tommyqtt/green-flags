@@ -22,6 +22,7 @@ from greenflags.agents.filter import filter_node
 from greenflags.agents.graph import build_graph, graph_invoke_config
 from greenflags.agents.synthesizer import synthesizer_node
 from greenflags.eval.judges import score_report
+from greenflags.routing.research_entry import build_research_entry_components
 from greenflags.schemas import (
     KeywordGroup,
     Platform,
@@ -138,9 +139,14 @@ def summarize_results(
 async def run_dataset(dataset: str = "v1", query_ids: list[str] | None = None) -> list[dict[str, Any]]:
     """Run all queries in the dataset and return scored results."""
     items = load_dataset(dataset, query_ids)
-    graph = build_graph()
     run_id = str(uuid.uuid4())
     results = []
+    (
+        _repository,
+        _chat_grant_factory,
+        explicit_grant_factory,
+        research_facade,
+    ) = build_research_entry_components()
 
     for item in items:
         logger.info("eval_query_start", query_id=item["id"])
@@ -162,9 +168,32 @@ async def run_dataset(dataset: str = "v1", query_ids: list[str] | None = None) -
             "trace_events": [],
         }
 
+        research_command = None
+        claimed = False
         try:
             session_id = initial_state["session_id"]
-            final_state = await graph.ainvoke(initial_state, graph_invoke_config(session_id))
+            explicit_grant = await explicit_grant_factory.issue(
+                caller="eval",
+                invocation_id=f"eval-{run_id}-{item['id']}",
+                concrete_subject=item["query"],
+                session_id=session_id,
+                topic_id=f"eval-topic:{item['id']}",
+                scope=f"eval:{dataset}",
+            )
+            research_command = await research_facade.prepare_explicit(explicit_grant)
+            claim = await research_facade.claim(research_command)
+            if not claim.claimed:
+                raise RuntimeError(
+                    f"research dispatch is {claim.dispatch.status.value}; duplicate refused"
+                )
+            claimed = True
+            graph = build_graph(research_command)
+            final_state = await graph.ainvoke(
+                initial_state,
+                graph_invoke_config(research_command),
+            )
+            await research_facade.mark_completed(research_command)
+            claimed = False
             latency_ms = (time.time() - start) * 1000
             report = final_state.get("report")
             reflection = final_state.get("reflection")
@@ -192,6 +221,8 @@ async def run_dataset(dataset: str = "v1", query_ids: list[str] | None = None) -
                 **scores,
             }
         except Exception as exc:
+            if claimed and research_command is not None:
+                await research_facade.mark_uncertain(research_command, str(exc))
             logger.error("eval_query_failed", query_id=item["id"], error=str(exc))
             result = {
                 "run_id": run_id,

@@ -118,7 +118,7 @@ async def test_run_dataset_includes_reflection_metadata(monkeypatch):
                 ),
             }
 
-    monkeypatch.setattr("greenflags.eval.runner.build_graph", lambda: FakeGraph())
+    monkeypatch.setattr("greenflags.eval.runner.build_graph", lambda _command: FakeGraph())
     monkeypatch.setattr(
         "greenflags.eval.runner.load_dataset",
         lambda _dataset, query_ids=None: [

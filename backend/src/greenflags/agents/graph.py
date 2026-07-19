@@ -23,11 +23,16 @@ from greenflags.agents.searcher import searcher_node
 from greenflags.agents.state import GraphState
 from greenflags.agents.synthesizer import synthesizer_node
 from greenflags.agents.web_searcher import web_searcher_node
+from greenflags.routing.research_entry import (
+    AuthorizedResearchCommand,
+    require_authorized_command,
+)
 
 
-def graph_invoke_config(session_id: str) -> dict:
+def graph_invoke_config(command: AuthorizedResearchCommand) -> dict:
     """LangGraph checkpointer requires a thread_id in configurable."""
-    return {"configurable": {"thread_id": session_id}}
+    require_authorized_command(command)
+    return {"configurable": {"thread_id": f"research:{command.run_id}"}}
 
 
 def _route_after_reflector(state: GraphState) -> str:
@@ -35,8 +40,13 @@ def _route_after_reflector(state: GraphState) -> str:
     return "planner" if state["should_loop"] else END
 
 
-def build_graph(*, include_clarifier: bool = True) -> StateGraph:
+def build_graph(
+    command: AuthorizedResearchCommand,
+    *,
+    include_clarifier: bool = True,
+) -> StateGraph:
     """Build and compile the LangGraph application."""
+    require_authorized_command(command)
     graph = StateGraph(GraphState)
 
     if include_clarifier:

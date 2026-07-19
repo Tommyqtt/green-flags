@@ -11,6 +11,7 @@ import gc
 import json
 import logging
 import os
+import uuid
 import warnings
 from pathlib import Path
 
@@ -321,6 +322,7 @@ async def _ask(
     from greenflags.agents.graph import build_graph, graph_invoke_config
     from greenflags.config import get_settings
     from greenflags.reporting import report_payload_with_markdown
+    from greenflags.routing.research_entry import build_research_entry_components
     from greenflags.storage.redis_client import close_redis, get_cached_report, set_cached_report
     from greenflags.tools.mcp_client import close_mcp_client
 
@@ -377,8 +379,28 @@ async def _ask(
             console.print()
 
         # ── Full graph run ────────────────────────────────────────────────────
-        graph = build_graph(include_clarifier=not clarify)
         session_id = "cli"
+        (
+            _repository,
+            _chat_grant_factory,
+            explicit_grant_factory,
+            research_facade,
+        ) = build_research_entry_components()
+        explicit_grant = await explicit_grant_factory.issue(
+            caller="cli",
+            invocation_id=f"cli-{uuid.uuid4()}",
+            concrete_subject=query_for_run,
+            session_id=session_id,
+            topic_id="cli:topic",
+            scope="cli:ask",
+        )
+        research_command = await research_facade.prepare_explicit(explicit_grant)
+        claim = await research_facade.claim(research_command)
+        if not claim.claimed:
+            raise click.ClickException(
+                f"research dispatch is {claim.dispatch.status.value}; refusing duplicate execution"
+            )
+        graph = build_graph(research_command, include_clarifier=not clarify)
 
         initial_state = _initial_state(
             query=query_for_run,
@@ -387,9 +409,17 @@ async def _ask(
             clarification_assessment=clarification_assessment,
         )
 
-        with warnings.catch_warnings(record=True) as caught_warnings:
-            warnings.simplefilter("always")
-            result = await graph.ainvoke(initial_state, graph_invoke_config(session_id))
+        try:
+            with warnings.catch_warnings(record=True) as caught_warnings:
+                warnings.simplefilter("always")
+                result = await graph.ainvoke(
+                    initial_state,
+                    graph_invoke_config(research_command),
+                )
+            await research_facade.mark_completed(research_command)
+        except BaseException as exc:
+            await research_facade.mark_uncertain(research_command, str(exc))
+            raise
         for warning in caught_warnings:
             message = str(warning.message)
             if "Pydantic serializer warnings" in message:
