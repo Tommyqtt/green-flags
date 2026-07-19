@@ -10,6 +10,7 @@ from greenflags.api.eval import router as eval_router
 from greenflags.api.health import router as health_router
 from greenflags.api.sessions import router as sessions_router
 from greenflags.config import get_settings
+from greenflags.storage.research_workspace import validate_configured_workspace
 
 logger = structlog.get_logger(__name__)
 settings = get_settings()
@@ -39,7 +40,14 @@ def create_app() -> FastAPI:
 
     @app.on_event("startup")
     async def startup() -> None:
-        logger.info("greenflags_backend_started", env=settings.app_env.value)
+        workspace = validate_configured_workspace(settings.workspace_db_path)
+        logger.info(
+            "greenflags_backend_started",
+            env=settings.app_env.value,
+            workspace_db=str(workspace.path),
+            workspace_schema=workspace.schema,
+            workspace_sessions=workspace.session_count,
+        )
 
     return app
 

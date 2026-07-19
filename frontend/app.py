@@ -22,10 +22,32 @@ import queue
 import threading
 import time
 import uuid
-from typing import Any, Callable
+from collections.abc import Callable
+from typing import Any
 
 import httpx
 import streamlit as st
+
+try:
+    from frontend.protocol import (
+        PendingTurnState,
+        apply_stream_event,
+        build_request_payload,
+        finish_stream,
+        new_pending_turn,
+        renew_turn_after_auth,
+        terminal_report,
+    )
+except ModuleNotFoundError:  # pragma: no cover - direct Streamlit script launch
+    from protocol import (  # type: ignore[no-redef]
+        PendingTurnState,
+        apply_stream_event,
+        build_request_payload,
+        finish_stream,
+        new_pending_turn,
+        renew_turn_after_auth,
+        terminal_report,
+    )
 
 BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:8000")
 HISTORY_VISIBLE_LIMIT = 6
@@ -463,6 +485,8 @@ def init_state() -> None:
     st.session_state.setdefault("pending_request", None)
     st.session_state.setdefault("auth_query", None)
     st.session_state.setdefault("active_run", None)
+    st.session_state.setdefault("pending_turn", None)
+    st.session_state.setdefault("pending_correlation", None)
     st.session_state.setdefault("confirm_delete_session", None)
 
 
@@ -473,6 +497,9 @@ def new_chat() -> None:
     st.session_state["pending_auth"] = []
     st.session_state["pending_request"] = None
     st.session_state["auth_query"] = None
+    st.session_state["active_run"] = None
+    st.session_state["pending_turn"] = None
+    st.session_state["pending_correlation"] = None
     st.session_state["confirm_delete_session"] = None
 
 
@@ -510,6 +537,8 @@ def load_session(session_id: str) -> None:
     ]
     st.session_state["pending_auth"] = []
     st.session_state["pending_request"] = None
+    st.session_state["pending_turn"] = None
+    st.session_state["pending_correlation"] = None
 
 
 def trace_line(event_type: str, payload: dict[str, Any]) -> str | None:
@@ -611,41 +640,65 @@ def start_chat_run(
     max_iter: int,
     deep_mode: bool,
 ) -> None:
-    payload = {
-        "session_id": st.session_state["session_id"],
-        "query": query,
-        "options": {
-            "platforms": platforms,
-            "max_iterations": max_iter,
-            "deep_mode": deep_mode,
-            "topic_id": st.session_state.get("topic_id"),
-        },
-    }
+    pending_turn = st.session_state.get("pending_turn")
+    reconnecting = bool(
+        pending_turn
+        and pending_turn.get("query") == query
+        and pending_turn.get("session_id") == st.session_state["session_id"]
+        and PendingTurnState(pending_turn["state"])
+        is PendingTurnState.DISCONNECTED_RETRYABLE
+    )
+    prepared_auth_retry = bool(
+        pending_turn
+        and pending_turn.get("query") == query
+        and pending_turn.get("session_id") == st.session_state["session_id"]
+        and PendingTurnState(pending_turn["state"]) is PendingTurnState.CREATED
+        and pending_turn.get("user_message_recorded")
+    )
+    if not reconnecting and not prepared_auth_retry:
+        pending_turn = new_pending_turn(
+            query=query,
+            session_id=st.session_state["session_id"],
+            topic_id=st.session_state.get("topic_id"),
+        )
+    payload = build_request_payload(
+        pending_turn,
+        platforms=platforms,
+        max_iterations=max_iter,
+        deep_mode=deep_mode,
+        correlation=st.session_state.get("pending_correlation"),
+    )
+    st.session_state["pending_turn"] = pending_turn
     event_queue: queue.Queue[dict[str, Any]] = queue.Queue()
     stop_event = threading.Event()
     thread = threading.Thread(
         target=_stream_chat_worker,
         args=(payload, event_queue, stop_event),
-        name=f"greenflags-{st.session_state['session_id']}",
+        name=f"greenflags-{pending_turn['session_id']}",
         daemon=True,
     )
-    st.session_state["messages"].append({"role": "user", "content": query})
+    if not pending_turn.get("user_message_recorded"):
+        st.session_state["messages"].append({"role": "user", "content": query})
+        pending_turn["user_message_recorded"] = True
     st.session_state["active_run"] = {
         "payload": payload,
         "query": query,
         "queue": event_queue,
         "stop_event": stop_event,
         "thread": thread,
+        "turn": pending_turn,
         "trace_lines": [],
         "run_id": None,
-        "report": None,
+        "report": terminal_report(pending_turn),
         "auth_required": False,
         "pending_auth": [],
-        "topic_id": None,
+        "topic_id": pending_turn.get("topic_id"),
         "paused": False,
         "pause_requested": False,
         "finished": False,
         "error": None,
+        "network_error": None,
+        "conflict": False,
     }
     thread.start()
 
@@ -662,6 +715,8 @@ def drain_active_run() -> dict[str, Any] | None:
         kind = item.get("kind")
         if kind == "event":
             event = item.get("event") or {}
+            if not apply_stream_event(job["turn"], event):
+                continue
             event_type = str(event.get("type") or "")
             payload = event.get("payload") or {}
             rendered = trace_line(event_type, payload)
@@ -669,7 +724,11 @@ def drain_active_run() -> dict[str, Any] | None:
                 job["trace_lines"].append(rendered)
             workspace = payload.get("workspace") or {}
             job["run_id"] = workspace.get("run_id") or payload.get("run_id") or job["run_id"]
-            job["topic_id"] = workspace.get("topic_id") or job["topic_id"]
+            job["topic_id"] = (
+                job["turn"].get("topic_id")
+                or workspace.get("topic_id")
+                or job["topic_id"]
+            )
             if event_type == "auth_required":
                 job["auth_required"] = True
                 job["pending_auth"] = payload.get("platforms", [])
@@ -679,14 +738,18 @@ def drain_active_run() -> dict[str, Any] | None:
                 job["report"] = {"markdown": payload.get("message", ""), "chitchat": True}
             elif event_type == "run_paused":
                 job["paused"] = True
+            elif event_type == "turn_conflict":
+                job["conflict"] = True
+                job["error"] = job["turn"].get("assistant_error")
             elif event_type == "error":
                 job["error"] = payload.get("message")
         elif kind == "error":
-            job["error"] = item.get("message")
-            job["finished"] = True
+            job["network_error"] = item.get("message")
         elif kind == "done":
+            finish_stream(job["turn"], saw_done=True)
             job["finished"] = True
         elif kind == "closed" and not item.get("completed"):
+            finish_stream(job["turn"], saw_done=False)
             job["finished"] = True
             if job["pause_requested"]:
                 job["paused"] = True
@@ -694,9 +757,14 @@ def drain_active_run() -> dict[str, Any] | None:
 
 
 def finish_active_run(job: dict[str, Any]) -> None:
-    if job.get("topic_id"):
-        st.session_state["topic_id"] = job["topic_id"]
+    turn = job["turn"]
+    state = PendingTurnState(turn["state"])
+    st.session_state["session_id"] = turn["session_id"]
+    st.session_state["topic_id"] = turn.get("topic_id")
+    st.session_state["pending_correlation"] = turn.get("pending_correlation")
     if job.get("auth_required"):
+        turn["state"] = PendingTurnState.DISCONNECTED_RETRYABLE
+        st.session_state["pending_turn"] = turn
         st.session_state["pending_auth"] = job.get("pending_auth", [])
         st.session_state["pending_request"] = job["payload"]
         st.session_state["auth_query"] = job["query"]
@@ -704,18 +772,43 @@ def finish_active_run(job: dict[str, Any]) -> None:
         report = job.get("report") or {}
         markdown = report.get("markdown") or report.get("summary") or ""
         downloadable = bool(markdown) and not report.get("chitchat")
+        retryable = False
         if job.get("paused") or job.get("pause_requested"):
             markdown = PAUSED_MESSAGE
             downloadable = False
-        elif job.get("error"):
+            retryable = True
+        elif state is PendingTurnState.CONFLICT:
+            markdown = turn.get("assistant_error") or "请求身份冲突，本轮未启动研究。"
+            downloadable = False
+        elif state is PendingTurnState.DISCONNECTED_RETRYABLE:
+            detail = job.get("network_error") or "连接意外关闭"
+            markdown = f"连接中断，可安全重试本轮请求：{detail}"
+            downloadable = False
+            retryable = True
+        elif state is PendingTurnState.FAILED or job.get("error"):
             markdown = f"运行出错: {job['error']}"
             downloadable = False
+            retryable = True
         elif not markdown:
             markdown = "（本轮未生成报告）"
             downloadable = False
+            retryable = True
         st.session_state["messages"].append(
-            {"role": "assistant", "content": markdown, "downloadable": downloadable}
+            {
+                "role": "assistant",
+                "content": markdown,
+                "downloadable": downloadable,
+                "retryable": retryable,
+                "query": job.get("query"),
+                "trace": []
+                if report.get("chitchat")
+                else list(job.get("trace_lines") or []),
+            }
         )
+        if state is PendingTurnState.DISCONNECTED_RETRYABLE:
+            st.session_state["pending_turn"] = turn
+        else:
+            st.session_state["pending_turn"] = None
     st.session_state["active_run"] = None
 
 
@@ -737,6 +830,7 @@ def request_run_pause() -> None:
             job["pause_requested"] = False
             return
     job["stop_event"].set()
+    job["turn"]["state"] = PendingTurnState.CANCELLED
     job["paused"] = True
     job["finished"] = True
 
@@ -948,6 +1042,11 @@ def render_auth_panel() -> None:
                                 a for a in pending if a.get("platform") != platform
                             ]
                             if not st.session_state["pending_auth"]:
+                                pending_turn = st.session_state.get("pending_turn")
+                                if pending_turn:
+                                    st.session_state["pending_turn"] = renew_turn_after_auth(
+                                        pending_turn
+                                    )
                                 st.session_state["pending_prompt"] = st.session_state.pop(
                                     "auth_query", None
                                 )

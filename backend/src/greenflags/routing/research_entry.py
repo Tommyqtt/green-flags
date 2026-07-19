@@ -10,8 +10,6 @@ from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Literal
 
-import aiosqlite
-
 from greenflags.routing.models import RouteDecision, RoutingAction
 from greenflags.storage.research_workspace import ResearchWorkspaceStore
 
@@ -103,7 +101,7 @@ class ResearchEntryRepository:
 
     async def init(self) -> None:
         await self.workspace.init()
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             await db.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS research_route_decisions_v2 (
@@ -186,7 +184,7 @@ class ResearchEntryRepository:
             concrete_subject,
             scope,
         )
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             await db.execute(
                 """
                 INSERT OR IGNORE INTO research_explicit_invocations(
@@ -233,7 +231,7 @@ class ResearchEntryRepository:
             raise GrantValidationError("research decision requires its selected concrete subject")
         payload = decision.model_dump(mode="json")
         now = _now()
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             await db.execute(
                 """
                 INSERT OR IGNORE INTO research_route_decisions_v2(
@@ -278,7 +276,7 @@ class ResearchEntryRepository:
         invocation_id: str,
     ) -> dict[str, object] | None:
         await self.init()
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             rows = await db.execute_fetchall(
                 """
                 SELECT invocation_key, caller, invocation_id, session_id, topic_id,
@@ -303,7 +301,7 @@ class ResearchEntryRepository:
 
     async def decision_by_key(self, route_key: str) -> dict[str, object] | None:
         await self.init()
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             rows = await db.execute_fetchall(
                 """
                 SELECT route_key, decision_id, origin_session_id, source_turn_id, decision_phase,
@@ -340,7 +338,7 @@ class ResearchEntryRepository:
         await self.init()
         grant_id = secrets.token_urlsafe(18)
         token = secrets.token_urlsafe(32)
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             await db.execute(
                 """
                 INSERT INTO research_grant_issuance(
@@ -360,7 +358,7 @@ class ResearchEntryRepository:
 
     async def issuance(self, grant_id: str) -> dict[str, object] | None:
         await self.init()
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             rows = await db.execute_fetchall(
                 """
                 SELECT grant_id, grant_type, token_hash, decision_id, caller,
@@ -382,7 +380,7 @@ class ResearchEntryRepository:
     async def binding(self, decision_key: str) -> ResearchDispatch:
         await self.init()
         now = _now()
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             await db.execute("BEGIN IMMEDIATE")
             rows = await db.execute_fetchall(
                 "SELECT decision_key, run_id, status, version, error FROM research_dispatch WHERE decision_key=?",
@@ -407,7 +405,7 @@ class ResearchEntryRepository:
 
     async def dispatch(self, decision_key: str) -> ResearchDispatch | None:
         await self.init()
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             rows = await db.execute_fetchall(
                 "SELECT decision_key, run_id, status, version, error FROM research_dispatch WHERE decision_key=?",
                 (decision_key,),
@@ -418,7 +416,7 @@ class ResearchEntryRepository:
         current = await self.dispatch(decision_key)
         if current is None:
             raise KeyError(decision_key)
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             await db.execute("BEGIN IMMEDIATE")
             cursor = await db.execute(
                 """
@@ -447,7 +445,7 @@ class ResearchEntryRepository:
         current = await self.dispatch(decision_key)
         if current is None:
             raise KeyError(decision_key)
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             cursor = await db.execute(
                 """
                 UPDATE research_dispatch SET status=?, version=?, error=?, updated_at=?

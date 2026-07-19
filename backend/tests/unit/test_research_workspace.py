@@ -79,7 +79,7 @@ async def test_workspace_saves_topic_run_evidence_and_context(tmp_path) -> None:
     )
     await store.complete_run(run_id=run_id, report={"title": "退款避雷", "summary": "先看退款条款"})
 
-    context = await store.build_context(topic_id=topic.id)
+    context = await store.build_context(session_id="session-1", topic_id=topic.id)
 
     assert saved == 2
     assert context.evidence_count == 2
@@ -128,7 +128,7 @@ async def test_workspace_metadata_retention_omits_excerpts(tmp_path) -> None:
         filtered_corpus=None,
         web_corpus=None,
     )
-    context = await store.build_context(topic_id=topic.id)
+    context = await store.build_context(session_id="session-2", topic_id=topic.id)
 
     assert saved == 1
     assert context.evidence_count == 0

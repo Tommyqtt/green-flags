@@ -2,19 +2,49 @@
 
 from __future__ import annotations
 
+import os
+from datetime import UTC, datetime
+from typing import Any
+
 import redis.asyncio as aioredis
 from fastapi import APIRouter
 from pydantic import BaseModel
 
 from greenflags.config import get_settings
+from greenflags.routing.policy import ROUTER_VERSION
+from greenflags.storage.research_workspace import (
+    validate_workspace_database,
+    workspace_candidate_diagnostics,
+)
 
 router = APIRouter()
 settings = get_settings()
+LOADED_AT = datetime.now(tz=UTC).isoformat()
+BUILD_ID = os.getenv("GREENFLAGS_BUILD_ID", "development")
 
 
 class HealthResponse(BaseModel):
     status: str
     services: dict[str, str]
+    loaded_at: str
+    build_id: str
+    router_version: str
+    workspace: dict[str, Any]
+
+
+def runtime_diagnostics() -> dict[str, Any]:
+    workspace = validate_workspace_database(settings.workspace_db_path)
+    return {
+        "loaded_at": LOADED_AT,
+        "build_id": BUILD_ID,
+        "router_version": ROUTER_VERSION,
+        "workspace": {
+            "path": str(workspace.path),
+            "schema": workspace.schema,
+            "session_count": workspace.session_count,
+            "candidates": workspace_candidate_diagnostics(),
+        },
+    }
 
 
 @router.get("/api/health", response_model=HealthResponse)
@@ -52,4 +82,4 @@ async def health() -> HealthResponse:
         services["mcp_server"] = "stdio (not checked)"
 
     overall = "ok" if all(v == "ok" or "stdio" in v for v in services.values()) else "degraded"
-    return HealthResponse(status=overall, services=services)
+    return HealthResponse(status=overall, services=services, **runtime_diagnostics())

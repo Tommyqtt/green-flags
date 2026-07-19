@@ -12,6 +12,7 @@ from qdrant_client.models import (
     Filter,
     FilterSelector,
     MatchValue,
+    PayloadSchemaType,
     VectorParams,
 )
 
@@ -50,6 +51,18 @@ async def ensure_named_collection(collection_name: str) -> None:
             vectors_config=VectorParams(size=VECTOR_SIZE, distance=Distance.COSINE),
         )
         logger.info("qdrant_collection_created", name=collection_name)
+    if collection_name in {
+        UGC_CHUNKS_COLLECTION,
+        WEB_CHUNKS_COLLECTION,
+        REPORTS_COLLECTION,
+        PLANS_COLLECTION,
+    }:
+        await q.create_payload_index(
+            collection_name=collection_name,
+            field_name="topic_id",
+            field_schema=PayloadSchemaType.KEYWORD,
+            wait=True,
+        )
 
 
 async def ensure_collection() -> None:
@@ -111,6 +124,8 @@ async def search_topic_evidence(
 ) -> list[RetrievalResult]:
     """Retrieve same-topic UGC evidence by semantic similarity."""
 
+    if not topic_id.strip():
+        raise ValueError("topic_id is required for topic evidence retrieval")
     return await _search_collection(
         UGC_CHUNKS_COLLECTION,
         vector,
@@ -140,11 +155,25 @@ async def search_prior_reports(
     topic_id: str,
     limit: int = 3,
 ) -> list[RetrievalResult]:
+    if not topic_id.strip():
+        raise ValueError("topic_id is required for prior report retrieval")
     return await _search_collection(REPORTS_COLLECTION, vector, limit=limit, topic_id=topic_id)
 
 
-async def search_successful_plans(vector: list[float], *, limit: int = 3) -> list[RetrievalResult]:
-    return await _search_collection(PLANS_COLLECTION, vector, limit=limit)
+async def search_successful_plans(
+    vector: list[float],
+    *,
+    topic_id: str,
+    limit: int = 3,
+) -> list[RetrievalResult]:
+    if not topic_id.strip():
+        raise ValueError("topic_id is required for successful plan retrieval")
+    return await _search_collection(
+        PLANS_COLLECTION,
+        vector,
+        limit=limit,
+        topic_id=topic_id,
+    )
 
 
 async def delete_topic_vectors(topic_ids: list[str]) -> None:

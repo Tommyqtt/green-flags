@@ -88,7 +88,7 @@ class ScopeTransitionRepository:
 
     async def init(self) -> None:
         await self.workspace.init()
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             await db.executescript(
                 """
                 CREATE TABLE IF NOT EXISTS scope_transitions (
@@ -143,7 +143,7 @@ class ScopeTransitionRepository:
         initial_decision_id = initial_decision_id or _short_hash(
             f"initial:{origin_session_id}:{source_turn_id}:{fingerprint}"
         )
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             await db.execute("BEGIN IMMEDIATE")
             existing = await _fetch_identity(db, origin_session_id, source_turn_id)
             if existing is not None:
@@ -189,7 +189,7 @@ class ScopeTransitionRepository:
 
     async def get(self, transition_id: str) -> ScopeTransition | None:
         await self.init()
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             row = await _fetch_id(db, transition_id)
         return _from_row(row) if row is not None else None
 
@@ -205,7 +205,7 @@ class ScopeTransitionRepository:
     ) -> CasResult:
         now = _now()
         next_version = expected_version + 1
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             await db.execute("BEGIN IMMEDIATE")
             cursor = await db.execute(
                 """

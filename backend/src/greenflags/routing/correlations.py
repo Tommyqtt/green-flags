@@ -125,7 +125,7 @@ class ClarificationRepository:
 
     async def init(self) -> None:
         await self.workspace.init()
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             await db.execute("PRAGMA foreign_keys=ON")
             await db.executescript(
                 """
@@ -186,7 +186,7 @@ class ClarificationRepository:
         now = _ensure_utc(self.clock())
         correlation_id = secrets.token_urlsafe(24)
         expires_at = now + self.ttl
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             await db.execute("PRAGMA foreign_keys=ON")
             await db.execute("BEGIN IMMEDIATE")
             rows = await db.execute_fetchall(
@@ -278,7 +278,7 @@ class ClarificationRepository:
     ) -> ConsumeResult:
         await self.init()
         now = _ensure_utc(self.clock())
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             await db.execute("PRAGMA foreign_keys=ON")
             await db.execute("BEGIN IMMEDIATE")
             row = await _fetch_row(db, correlation_id)
@@ -369,13 +369,13 @@ class ClarificationRepository:
 
     async def get(self, correlation_id: str) -> ClarificationCorrelation | None:
         await self.init()
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             row = await _fetch_row(db, correlation_id)
         return _from_row(row) if row is not None else None
 
     async def list_audit(self, correlation_id: str) -> list[CorrelationAudit]:
         await self.init()
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             rows = await db.execute_fetchall(
                 """
                 SELECT correlation_id, event_type, from_status, to_status,

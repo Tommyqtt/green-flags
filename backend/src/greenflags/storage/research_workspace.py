@@ -9,8 +9,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import sqlite3
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +32,8 @@ from greenflags.schemas import (
 
 logger = structlog.get_logger(__name__)
 
+CONTROL_TOPIC_INTENT = "__control__"
+
 
 @dataclass(frozen=True)
 class TopicHandle:
@@ -43,6 +48,130 @@ class WorkspaceContext:
     summary: str
     evidence_count: int
     report_count: int
+
+
+class WorkspaceConfigurationError(RuntimeError):
+    """Configured workspace selection or schema is unsafe to use."""
+
+
+@dataclass(frozen=True)
+class WorkspaceDiagnostic:
+    path: Path
+    schema: str
+    session_count: int
+    foreign_key_violations: tuple[tuple[object, ...], ...]
+
+
+_WORKSPACE_TABLES = {"sessions", "topics", "messages", "runs", "evidence_items"}
+_WORKSPACE_COLUMNS = {
+    "sessions": {"id", "title", "created_at", "updated_at"},
+    "topics": {"id", "session_id", "title", "current_intent"},
+    "messages": {"id", "session_id", "topic_id", "role", "content"},
+    "runs": {"id", "session_id", "topic_id", "query", "status"},
+    "evidence_items": {"id", "session_id", "topic_id", "run_id", "content_hash"},
+}
+_REPO_ROOT = Path(__file__).resolve().parents[4]
+_WORKSPACE_CANDIDATES = (
+    _REPO_ROOT / "greenflags-workspace.sqlite3",
+    _REPO_ROOT / "data" / "greenflags-workspace.sqlite3",
+    _REPO_ROOT / "backend" / "data" / "greenflags-workspace.sqlite3",
+)
+
+
+def validate_workspace_database(path: str | Path) -> WorkspaceDiagnostic:
+    """Read-only validation for the selected existing workspace database."""
+
+    resolved = Path(path).expanduser()
+    if not resolved.is_absolute():
+        raise WorkspaceConfigurationError("WORKSPACE_DB_PATH must be absolute")
+    if not resolved.is_file() or resolved.stat().st_size == 0:
+        raise WorkspaceConfigurationError(
+            f"configured workspace database is missing or empty: {resolved}"
+        )
+    uri = f"file:{resolved}?mode=ro"
+    try:
+        with sqlite3.connect(uri, uri=True) as db:
+            tables = {
+                str(row[0])
+                for row in db.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table'"
+                ).fetchall()
+            }
+            if not _WORKSPACE_TABLES.issubset(tables):
+                missing = sorted(_WORKSPACE_TABLES - tables)
+                raise WorkspaceConfigurationError(
+                    f"configured file is not a workspace schema; missing tables: {missing}"
+                )
+            for table, required in _WORKSPACE_COLUMNS.items():
+                columns = {
+                    str(row[1])
+                    for row in db.execute(f"PRAGMA table_info({table})").fetchall()
+                }
+                if not required.issubset(columns):
+                    missing = sorted(required - columns)
+                    raise WorkspaceConfigurationError(
+                        f"configured file is not a workspace schema; "
+                        f"{table} missing columns: {missing}"
+                    )
+            violations = tuple(tuple(row) for row in db.execute("PRAGMA foreign_key_check"))
+            if violations:
+                raise WorkspaceConfigurationError(
+                    f"workspace foreign_key_check failed: {len(violations)} violation(s)"
+                )
+            session_count = int(db.execute("SELECT count(*) FROM sessions").fetchone()[0])
+    except sqlite3.DatabaseError as exc:
+        raise WorkspaceConfigurationError(
+            f"configured workspace database is unreadable: {resolved}: {exc}"
+        ) from exc
+    return WorkspaceDiagnostic(
+        path=resolved,
+        schema="workspace-v0-inferred",
+        session_count=session_count,
+        foreign_key_violations=violations,
+    )
+
+
+def workspace_candidate_diagnostics() -> list[dict[str, object]]:
+    """Describe known candidates without creating, migrating, or deleting them."""
+
+    diagnostics: list[dict[str, object]] = []
+    for path in _WORKSPACE_CANDIDATES:
+        try:
+            result = validate_workspace_database(path)
+        except WorkspaceConfigurationError as exc:
+            diagnostics.append(
+                {
+                    "path": str(path),
+                    "status": "invalid",
+                    "error": str(exc),
+                    "size": path.stat().st_size if path.exists() else None,
+                }
+            )
+        else:
+            diagnostics.append(
+                {
+                    "path": str(path),
+                    "status": "valid",
+                    "schema": result.schema,
+                    "session_count": result.session_count,
+                    "size": path.stat().st_size,
+                }
+            )
+    return diagnostics
+
+
+def validate_configured_workspace(path: str | Path) -> WorkspaceDiagnostic:
+    """Validate the selected file and attach read-only candidate diagnostics on failure."""
+
+    try:
+        return validate_workspace_database(path)
+    except WorkspaceConfigurationError as exc:
+        candidates = json.dumps(
+            workspace_candidate_diagnostics(),
+            ensure_ascii=False,
+            sort_keys=True,
+        )
+        raise WorkspaceConfigurationError(f"{exc}. Known candidates: {candidates}") from exc
 
 
 def _now_iso() -> str:
@@ -72,14 +201,47 @@ class ResearchWorkspaceStore:
     """SQLite-backed sessions/topics/evidence store for follow-up research."""
 
     def __init__(self, db_path: str | Path | None = None) -> None:
-        settings = get_settings()
-        self.db_path = Path(db_path or settings.workspace_db_path)
-        self.max_excerpt_chars = settings.workspace_evidence_excerpt_chars
-        self.retention = settings.workspace_evidence_retention
+        if db_path is None:
+            settings = get_settings()
+            if not settings.workspace_db_path.strip():
+                candidates = json.dumps(
+                    workspace_candidate_diagnostics(),
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+                raise WorkspaceConfigurationError(
+                    "WORKSPACE_DB_PATH is required and must be absolute. "
+                    f"Known candidates: {candidates}"
+                )
+            configured = Path(settings.workspace_db_path).expanduser()
+            self.max_excerpt_chars = settings.workspace_evidence_excerpt_chars
+            self.retention = settings.workspace_evidence_retention
+        else:
+            configured = Path(db_path).expanduser()
+            self.max_excerpt_chars = 240
+            self.retention = "excerpt"
+        if not configured.is_absolute():
+            raise WorkspaceConfigurationError("WORKSPACE_DB_PATH must be absolute")
+        self.db_path = configured.resolve()
+        self._allow_create = db_path is not None
+
+    @asynccontextmanager
+    async def connect(self) -> AsyncIterator[aiosqlite.Connection]:
+        """Open a workspace connection with FK enforcement enabled."""
+
+        async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("PRAGMA foreign_keys=ON")
+            yield db
 
     async def init(self) -> None:
+        if self.db_path.exists() and self.db_path.stat().st_size:
+            validate_workspace_database(self.db_path)
+        elif not self._allow_create:
+            raise WorkspaceConfigurationError(
+                f"configured workspace database does not exist: {self.db_path}"
+            )
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self.connect() as db:
             await db.executescript(
                 """
                 PRAGMA journal_mode=WAL;
@@ -159,7 +321,26 @@ class ResearchWorkspaceStore:
                     ON evidence_items(topic_id, observed_at);
                 """
             )
+            violations = await db.execute_fetchall("PRAGMA foreign_key_check")
+            if violations:
+                raise WorkspaceConfigurationError(
+                    f"workspace foreign_key_check failed: {len(violations)} violation(s)"
+                )
             await db.commit()
+
+    @staticmethod
+    async def _require_topic_owner(
+        db: aiosqlite.Connection,
+        *,
+        session_id: str,
+        topic_id: str,
+    ) -> None:
+        rows = await db.execute_fetchall(
+            "SELECT session_id FROM topics WHERE id=?",
+            (topic_id,),
+        )
+        if not rows or str(rows[0][0]) != session_id:
+            raise ValueError(f"topic {topic_id!r} does not belong to session {session_id!r}")
 
     async def ensure_topic(
         self,
@@ -172,7 +353,15 @@ class ResearchWorkspaceStore:
         now = _now_iso()
         title = _short_title(query)
         resolved_topic_id = topic_id or _stable_id("topic", session_id, title)
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self.connect() as db:
+            existing = await db.execute_fetchall(
+                "SELECT session_id FROM topics WHERE id=?",
+                (resolved_topic_id,),
+            )
+            if existing and str(existing[0][0]) != session_id:
+                raise ValueError(
+                    f"topic {resolved_topic_id!r} does not belong to session {session_id!r}"
+                )
             await db.execute(
                 """
                 INSERT INTO sessions(id, title, created_at, updated_at)
@@ -194,6 +383,74 @@ class ResearchWorkspaceStore:
             await db.commit()
         return TopicHandle(id=resolved_topic_id, session_id=session_id, title=title)
 
+    async def record_control_exchange(
+        self,
+        *,
+        session_id: str,
+        source_turn_id: str,
+        user_content: str,
+        assistant_content: str,
+    ) -> TopicHandle:
+        """Persist non-research guidance without creating research artifacts."""
+
+        await self.init()
+        user_at = datetime.now(tz=UTC)
+        assistant_at = user_at + timedelta(microseconds=1)
+        topic_id = _stable_id("control-topic", session_id)
+        title = "产品使用与意图澄清"
+        async with self.connect() as db:
+            await db.execute("BEGIN IMMEDIATE")
+            await db.execute(
+                """
+                INSERT INTO sessions(id, title, created_at, updated_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET updated_at=excluded.updated_at
+                """,
+                (session_id, _short_title(user_content), user_at.isoformat(), assistant_at.isoformat()),
+            )
+            await db.execute(
+                """
+                INSERT INTO topics(id, session_id, title, current_intent, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET updated_at=excluded.updated_at
+                """,
+                (
+                    topic_id,
+                    session_id,
+                    title,
+                    CONTROL_TOPIC_INTENT,
+                    user_at.isoformat(),
+                    assistant_at.isoformat(),
+                ),
+            )
+            await db.executemany(
+                """
+                INSERT OR IGNORE INTO messages(
+                    id, session_id, topic_id, role, content, created_at
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    (
+                        _stable_id("control-message", session_id, source_turn_id, "user"),
+                        session_id,
+                        topic_id,
+                        "user",
+                        user_content,
+                        user_at.isoformat(),
+                    ),
+                    (
+                        _stable_id("control-message", session_id, source_turn_id, "assistant"),
+                        session_id,
+                        topic_id,
+                        "assistant",
+                        assistant_content,
+                        assistant_at.isoformat(),
+                    ),
+                ),
+            )
+            await db.commit()
+        return TopicHandle(id=topic_id, session_id=session_id, title=title)
+
     async def record_message(
         self,
         *,
@@ -204,7 +461,8 @@ class ResearchWorkspaceStore:
     ) -> None:
         now = _now_iso()
         message_id = _stable_id("message", session_id, topic_id, role, now, content)
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self.connect() as db:
+            await self._require_topic_owner(db, session_id=session_id, topic_id=topic_id)
             await db.execute(
                 """
                 INSERT OR IGNORE INTO messages(id, session_id, topic_id, role, content, created_at)
@@ -228,7 +486,8 @@ class ResearchWorkspaceStore:
         run_id = run_id or _stable_id("run", session_id, topic_id, now, query)
         platforms_json = _json_dumps(platforms)
         expected = (session_id, topic_id, query, mode, platforms_json)
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self.connect() as db:
+            await self._require_topic_owner(db, session_id=session_id, topic_id=topic_id)
             await db.execute(
                 """
                 INSERT OR IGNORE INTO runs(
@@ -254,7 +513,7 @@ class ResearchWorkspaceStore:
     async def save_plan(self, *, run_id: str, plan: SearchPlan | None) -> None:
         if plan is None:
             return
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self.connect() as db:
             await db.execute(
                 "UPDATE runs SET plan_json=? WHERE id=?",
                 (_json_dumps(plan.model_dump(mode="json")), run_id),
@@ -371,7 +630,8 @@ class ResearchWorkspaceStore:
         if not rows:
             return 0
 
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self.connect() as db:
+            await self._require_topic_owner(db, session_id=session_id, topic_id=topic_id)
             await db.executemany(
                 """
                 INSERT OR REPLACE INTO evidence_items(
@@ -399,7 +659,7 @@ class ResearchWorkspaceStore:
             report_json = _json_dumps(report.model_dump(mode="json"))
         elif report is not None:
             report_json = _json_dumps(report)
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self.connect() as db:
             await db.execute(
                 """
                 UPDATE runs
@@ -410,27 +670,34 @@ class ResearchWorkspaceStore:
             )
             await db.commit()
 
-    async def build_context(self, *, topic_id: str, limit: int = 12) -> WorkspaceContext:
-        async with aiosqlite.connect(self.db_path) as db:
+    async def build_context(
+        self,
+        *,
+        session_id: str,
+        topic_id: str,
+        limit: int = 12,
+    ) -> WorkspaceContext:
+        async with self.connect() as db:
+            await self._require_topic_owner(db, session_id=session_id, topic_id=topic_id)
             evidence_rows = await db.execute_fetchall(
                 """
                 SELECT item_type, platform, author_pseudonym, excerpt, url, observed_at
                 FROM evidence_items
-                WHERE topic_id=? AND excerpt != ''
+                WHERE session_id=? AND topic_id=? AND excerpt != ''
                 ORDER BY observed_at DESC
                 LIMIT ?
                 """,
-                (topic_id, limit),
+                (session_id, topic_id, limit),
             )
             report_rows = await db.execute_fetchall(
                 """
                 SELECT report_json
                 FROM runs
-                WHERE topic_id=? AND report_json IS NOT NULL
+                WHERE session_id=? AND topic_id=? AND report_json IS NOT NULL
                 ORDER BY completed_at DESC
                 LIMIT 3
                 """,
-                (topic_id,),
+                (session_id, topic_id),
             )
 
         lines: list[str] = []
@@ -460,7 +727,7 @@ class ResearchWorkspaceStore:
         """Return session summaries for the sidebar history rail, newest first."""
 
         await self.init()
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self.connect() as db:
             rows = await db.execute_fetchall(
                 """
                 SELECT
@@ -475,15 +742,17 @@ class ResearchWorkspaceStore:
                         ORDER BY m.created_at ASC LIMIT 1
                     ),
                     (
-                        SELECT topic_id FROM messages m
+                        SELECT m.topic_id FROM messages m
+                        JOIN topics t ON t.id = m.topic_id
                         WHERE m.session_id = s.id
+                          AND t.current_intent != ?
                         ORDER BY m.created_at DESC LIMIT 1
                     )
                 FROM sessions s
                 ORDER BY s.updated_at DESC
                 LIMIT ?
                 """,
-                (limit,),
+                (CONTROL_TOPIC_INTENT, limit),
             )
 
         sessions: list[dict[str, Any]] = []
@@ -506,7 +775,7 @@ class ResearchWorkspaceStore:
         """Return the ordered message transcript for one session, or None."""
 
         await self.init()
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self.connect() as db:
             session_rows = await db.execute_fetchall(
                 "SELECT id, title, created_at, updated_at FROM sessions WHERE id = ?",
                 (session_id,),
@@ -522,6 +791,14 @@ class ResearchWorkspaceStore:
                 """,
                 (session_id,),
             )
+            topic_rows = await db.execute_fetchall(
+                """
+                SELECT id FROM topics
+                WHERE session_id=? AND current_intent != ?
+                ORDER BY updated_at DESC LIMIT 1
+                """,
+                (session_id, CONTROL_TOPIC_INTENT),
+            )
 
         _sid, title, created_at, updated_at = session_rows[0]
         messages = [
@@ -533,7 +810,7 @@ class ResearchWorkspaceStore:
             }
             for role, content, created_at, topic_id in message_rows
         ]
-        topic_id = messages[-1]["topic_id"] if messages else None
+        topic_id = str(topic_rows[0][0]) if topic_rows else None
         return {
             "session_id": session_id,
             "title": title,
@@ -547,7 +824,7 @@ class ResearchWorkspaceStore:
         """Delete a session and return topic ids for vector-memory cleanup."""
 
         await self.init()
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self.connect() as db:
             session_rows = await db.execute_fetchall(
                 "SELECT id FROM sessions WHERE id = ?",
                 (session_id,),
@@ -571,6 +848,7 @@ class ResearchWorkspaceStore:
     async def list_evidence_chunks(
         self,
         *,
+        session_id: str,
         topic_id: str,
         run_id: str | None = None,
         limit: int = 200,
@@ -578,14 +856,15 @@ class ResearchWorkspaceStore:
         """Return stored evidence excerpts as typed chunks for semantic indexing."""
 
         await self.init()
-        where = "topic_id=? AND excerpt != ''"
-        params: list[Any] = [topic_id]
+        where = "session_id=? AND topic_id=? AND excerpt != ''"
+        params: list[Any] = [session_id, topic_id]
         if run_id:
             where += " AND run_id=?"
             params.append(run_id)
         params.append(limit)
 
-        async with aiosqlite.connect(self.db_path) as db:
+        async with self.connect() as db:
+            await self._require_topic_owner(db, session_id=session_id, topic_id=topic_id)
             rows = await db.execute_fetchall(
                 f"""
                 SELECT

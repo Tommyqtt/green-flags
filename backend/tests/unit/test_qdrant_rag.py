@@ -81,3 +81,22 @@ async def test_upsert_evidence_chunks_routes_ugc_and_web(monkeypatch):
         qdrant_client.UGC_CHUNKS_COLLECTION,
         qdrant_client.WEB_CHUNKS_COLLECTION,
     }
+
+
+@pytest.mark.asyncio
+async def test_named_collections_create_topic_payload_index_only(monkeypatch):
+    calls: list[tuple[str, str]] = []
+
+    class FakeQdrant:
+        async def get_collections(self):
+            return SimpleNamespace(collections=[])
+
+        async def create_collection(self, **_kwargs):
+            return None
+
+        async def create_payload_index(self, *, collection_name, field_name, **_kwargs):
+            calls.append((collection_name, field_name))
+
+    monkeypatch.setattr(qdrant_client, "get_qdrant", lambda: FakeQdrant())
+    await qdrant_client.ensure_named_collection(qdrant_client.UGC_CHUNKS_COLLECTION)
+    assert calls == [(qdrant_client.UGC_CHUNKS_COLLECTION, "topic_id")]

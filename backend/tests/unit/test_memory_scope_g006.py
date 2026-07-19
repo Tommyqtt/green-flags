@@ -518,10 +518,11 @@ async def test_api_scope_transition_sse_replay_conflict_and_no_old_topic_retriev
     assert old_retrieval_calls == 0
 
     replay_events = _decode([chunk async for chunk in chat._stream_graph(request)])
-    replay_scope = next(event for event in replay_events if event["type"] == "start_new_session")
-    replay_post = [event for event in replay_events if event["type"] == "route_decision"][-1]
-    assert replay_scope["payload"] == scope_payload
-    assert replay_post["payload"]["decision_id"] == post_scope["decision_id"]
+    assert [event["type"] for event in replay_events] == [
+        "turn_ack",
+        "turn_replay",
+        "chat_reply",
+    ]
     assert replay_events[-1]["type"] == "chat_reply"
 
     conflict_request = request.model_copy(update={"query": "另外看看留学中介避坑"})

@@ -1,0 +1,28 @@
+{
+  "name": "product_help_never_researches",
+  "request": {
+    "session_id": "e2e-product-help",
+    "source_turn_id": "e2e-product-help-turn",
+    "query": "请告诉我怎么使用green flag",
+    "options": {
+      "platforms": ["xhs"],
+      "max_iterations": 2,
+      "deep_mode": false,
+      "topic_id": null
+    }
+  },
+  "expected_event_types": [
+    "turn_ack",
+    "turn_classified",
+    "route_decision",
+    "chat_reply"
+  ],
+  "forbidden_event_types": [
+    "goal_contract",
+    "agent_start",
+    "tool_call",
+    "tool_result",
+    "final_report",
+    "auth_required"
+  ]
+}

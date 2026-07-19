@@ -58,8 +58,18 @@ async def test_cli_auth_recovery_logs_in_then_resumes(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_chat_stream_stops_with_auth_required(monkeypatch):
+async def test_chat_stream_stops_with_auth_required(monkeypatch, tmp_path):
     import greenflags.api.chat as chat
+    from greenflags.routing.research_entry import (
+        ChatPolicyGrantFactory,
+        ExplicitInvocationGrantFactory,
+        ResearchEntryFacade,
+        ResearchEntryRepository,
+    )
+    from greenflags.storage.research_workspace import ResearchWorkspaceStore
+
+    workspace = ResearchWorkspaceStore(tmp_path / "auth-workspace.sqlite3")
+    repository = ResearchEntryRepository(workspace)
 
     async def no_cache(*_args, **_kwargs):
         return None
@@ -73,9 +83,23 @@ async def test_chat_stream_stops_with_auth_required(monkeypatch):
     monkeypatch.setattr(chat, "get_cached_report", no_cache)
     monkeypatch.setattr(chat, "check_platform_auth", fake_auth)
     monkeypatch.setattr(chat, "close_redis", noop)
+    monkeypatch.setattr(chat, "ResearchWorkspaceStore", lambda: workspace)
+    monkeypatch.setattr(
+        chat,
+        "research_entry_components_factory",
+        lambda: (
+            repository,
+            ChatPolicyGrantFactory(repository),
+            ExplicitInvocationGrantFactory(repository),
+            ResearchEntryFacade(repository),
+        ),
+    )
 
     request = chat.ChatRequest(
-        query="我想避雷办理日本签证", options=chat.ChatOptions(platforms=["xhs"])
+        session_id="auth-test-session",
+        source_turn_id="auth-test-turn",
+        query="我想避雷办理日本签证",
+        options=chat.ChatOptions(platforms=["xhs"]),
     )
     chunks = [chunk async for chunk in chat._stream_graph(request)]
 

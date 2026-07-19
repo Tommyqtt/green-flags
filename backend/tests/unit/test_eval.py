@@ -102,7 +102,15 @@ async def test_score_report_repairs_malformed_judge_json(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_run_dataset_includes_reflection_metadata(monkeypatch):
+async def test_run_dataset_includes_reflection_metadata(monkeypatch, tmp_path):
+    from greenflags.routing.research_entry import (
+        ChatPolicyGrantFactory,
+        ExplicitInvocationGrantFactory,
+        ResearchEntryFacade,
+        ResearchEntryRepository,
+    )
+    from greenflags.storage.research_workspace import ResearchWorkspaceStore
+
     class FakeGraph:
         async def ainvoke(self, _state, _config):
             return {
@@ -147,6 +155,19 @@ async def test_run_dataset_includes_reflection_metadata(monkeypatch):
         return None
 
     monkeypatch.setattr("greenflags.eval.runner.close_mcp_client", fake_close_mcp_client)
+
+    repository = ResearchEntryRepository(
+        ResearchWorkspaceStore(tmp_path / "eval-workspace.sqlite3")
+    )
+    monkeypatch.setattr(
+        "greenflags.eval.runner.build_research_entry_components",
+        lambda: (
+            repository,
+            ChatPolicyGrantFactory(repository),
+            ExplicitInvocationGrantFactory(repository),
+            ResearchEntryFacade(repository),
+        ),
+    )
 
     results = await run_dataset("v1")
 

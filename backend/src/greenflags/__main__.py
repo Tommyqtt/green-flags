@@ -348,7 +348,14 @@ async def _ask(
 
         # ── Cache check ───────────────────────────────────────────────────────
         try:
-            cached = await get_cached_report(query_for_run, platform_list)
+            cached = await get_cached_report(
+                query=query_for_run,
+                platforms=platform_list,
+                session_id="cli",
+                topic_id="cli:topic",
+                subject=query_for_run,
+                router_version="explicit-cli-v1",
+            )
         except Exception:
             cached = None
 
@@ -447,7 +454,15 @@ async def _ask(
         )
 
         try:
-            await set_cached_report(query_for_run, platform_list, report_dict)
+            await set_cached_report(
+                query=query_for_run,
+                platforms=platform_list,
+                session_id="cli",
+                topic_id="cli:topic",
+                subject=query_for_run,
+                router_version="explicit-cli-v1",
+                report=report_dict,
+            )
         except Exception:
             pass  # Redis unavailable — still return the report
 

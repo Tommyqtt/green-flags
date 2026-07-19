@@ -468,6 +468,11 @@ async def test_api_exception_after_single_claim_marks_uncertain_and_retry_never_
         for chunk in first
         if chunk != "data: [DONE]\n\n"
     ]
+    assert not any(
+        event["type"] == "agent_start"
+        and event["payload"].get("name") == "clarifier"
+        for event in first_events
+    )
     decision_id = next(
         event["payload"]["decision_id"]
         for event in first_events
@@ -491,8 +496,10 @@ async def test_api_exception_after_single_claim_marks_uncertain_and_retry_never_
         for chunk in second
         if chunk != "data: [DONE]\n\n"
     ]
-    recovery = next(event for event in second_events if event["type"] == "recovery")
-    assert recovery["payload"]["status"] == DispatchStatus.UNCERTAIN.value
+    assert [event["event_id"] for event in second_events] == [
+        event["event_id"] for event in first_events
+    ]
+    assert second_events[-1]["type"] == "error"
     assert graph_entries == 1
     rebound = await repository.dispatch(str(decision["route_key"]))
     assert rebound is not None

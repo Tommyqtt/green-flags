@@ -34,6 +34,8 @@ async def retrieve_relevant_context(
 ) -> tuple[list[RetrievalResult], list[RetrievalResult], list[RetrievalResult]]:
     """Retrieve topic evidence, official sources, and prior artifacts for a chat turn."""
 
+    if not topic_id.strip():
+        raise ValueError("topic_id is required for contextual retrieval")
     try:
         vectors = await embed_texts([query])
         if not vectors:
@@ -42,7 +44,11 @@ async def retrieve_relevant_context(
         topic_results = await search_topic_evidence(vector, topic_id=topic_id, limit=limit)
         official_results = await search_official_sources(vector, topic_id=topic_id, limit=4)
         report_results = await search_prior_reports(vector, topic_id=topic_id, limit=3)
-        plan_results = await search_successful_plans(vector, limit=3)
+        plan_results = await search_successful_plans(
+            vector,
+            topic_id=topic_id,
+            limit=3,
+        )
     except Exception as exc:
         logger.info("rag_retrieval_skipped", error=str(exc), topic_id=topic_id)
         return [], [], []

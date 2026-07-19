@@ -9,15 +9,21 @@ topic evidence and reports.
 from __future__ import annotations
 
 import asyncio
-import json
-import uuid
 from collections.abc import AsyncGenerator
 from typing import Any
 
 import structlog
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictInt,
+    StrictStr,
+    field_validator,
+)
 
 from greenflags.agents.chat_controller import (
     build_conversation_memory,
@@ -25,6 +31,7 @@ from greenflags.agents.chat_controller import (
 )
 from greenflags.agents.graph import build_graph, graph_invoke_config
 from greenflags.api.run_control import pause_run, register_run, unregister_run
+from greenflags.api.trace import TraceStream, emit_graph_trace_events
 from greenflags.auth import auth_probe_failures, auth_required, check_platform_auth
 from greenflags.config import get_settings
 from greenflags.reporting import report_payload_with_markdown, write_report_audit_files
@@ -44,6 +51,7 @@ from greenflags.routing.scope_transitions import (
     build_scope_transition_service,
 )
 from greenflags.routing.supervisor import build_default_supervisor
+from greenflags.routing.turn_envelopes import TurnDefaults, TurnEnvelopeRepository
 from greenflags.schemas import ApprovalDecision, ChatTurnIntent, TraceEventType
 from greenflags.storage.rag_index import (
     format_retrieved_context,
@@ -65,46 +73,171 @@ scope_transition_service_factory = build_scope_transition_service
 research_entry_components_factory = build_research_entry_components
 
 
+def _build_turn_envelope_repository() -> TurnEnvelopeRepository:
+    return TurnEnvelopeRepository(ResearchWorkspaceStore())
+
+
+turn_envelope_repository_factory = _build_turn_envelope_repository
+
+
 class ChatApproval(BaseModel):
-    approval_id: str
+    model_config = ConfigDict(extra="forbid")
+
+    approval_id: StrictStr
     decision: ApprovalDecision
+
+    @field_validator("approval_id")
+    @classmethod
+    def require_approval_id(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("approval_id must be nonblank")
+        return value.strip()
 
 
 class ChatOptions(BaseModel):
-    platforms: list[str] = Field(default_factory=lambda: ["xhs", "zhihu"])
-    max_iterations: int = Field(default=2, ge=1, le=5)
-    deep_mode: bool = False
-    topic_id: str | None = None
+    model_config = ConfigDict(extra="forbid")
+
+    platforms: list[StrictStr] | None = None
+    max_iterations: StrictInt | None = Field(default=None, ge=1, le=5)
+    deep_mode: StrictBool | None = None
+    topic_id: StrictStr | None = None
     approval: ChatApproval | None = None
+
+    @field_validator("platforms")
+    @classmethod
+    def validate_platforms(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
+        normalized = [platform.strip().lower() for platform in value if platform.strip()]
+        invalid = set(normalized) - {"xhs", "zhihu"}
+        if invalid:
+            raise ValueError(f"unsupported platforms: {sorted(invalid)}")
+        return normalized
+
+    @field_validator("topic_id")
+    @classmethod
+    def normalize_topic_id(cls, value: str | None) -> str | None:
+        return value.strip() or None if value is not None else None
 
 
 class ChatRequest(BaseModel):
-    source_turn_id: str = ""
-    session_id: str = ""
-    reply_to_correlation_id: str = ""
-    query: str
+    model_config = ConfigDict(extra="forbid")
+
+    source_turn_id: StrictStr
+    session_id: StrictStr
+    reply_to_correlation_id: StrictStr | None = None
+    query: StrictStr
     options: ChatOptions = Field(default_factory=ChatOptions)
 
+    @field_validator("source_turn_id", "session_id")
+    @classmethod
+    def require_identity(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("turn identity must be nonblank")
+        return value.strip()
 
-def _sse(event_type: str, payload: dict[str, Any]) -> str:
-    data = json.dumps({"type": event_type, "payload": payload}, ensure_ascii=False)
-    return f"data: {data}\n\n"
+    @field_validator("reply_to_correlation_id")
+    @classmethod
+    def normalize_correlation_id(cls, value: str | None) -> str | None:
+        return value.strip() or None if value is not None else None
+
+    @field_validator("query")
+    @classmethod
+    def require_query(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("query must be nonblank")
+        return value
 
 
 async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
     """Run LangGraph pipeline and yield SSE-formatted events."""
 
-    session_id = request.session_id or str(uuid.uuid4())
+    envelope_repository = turn_envelope_repository_factory()
+    envelope_claim = await envelope_repository.claim(
+        request.model_dump(mode="json", exclude_unset=True),
+        defaults=TurnDefaults(
+            platforms=tuple(settings.default_platform_list),
+            max_iterations=settings.max_iterations,
+            deep_mode=False,
+        ),
+    )
+    canonical = envelope_claim.envelope.canonical_payload
+    session_id = str(canonical["origin_session_id"])
     origin_session_id = session_id
-    research_topic_id = request.options.topic_id
-    source_turn_id = request.source_turn_id.strip() or str(uuid.uuid4())
-    yield _sse(
+    research_topic_id = canonical["origin_topic_id"]
+    source_turn_id = request.source_turn_id
+    query = str(canonical["query"])
+    platform_list = list(canonical["platforms"])
+    max_iterations = int(canonical["max_iterations"])
+    effective_deep_mode = bool(canonical["deep_mode"])
+    canonical_approval = canonical["approval"]
+    if canonical_approval is not None:
+        effective_deep_mode = effective_deep_mode or (
+            canonical_approval["decision"] == ApprovalDecision.APPROVED.value
+        )
+    if envelope_claim.replayed and envelope_claim.terminal_events:
+        for encoded in envelope_claim.terminal_events:
+            yield encoded
+        yield "data: [DONE]\n\n"
+        return
+    trace_stream = TraceStream(
+        origin_session_id=origin_session_id,
+        source_turn_id=source_turn_id,
+    )
+    emitted_events: list[str] = []
+
+    def sse(*args: Any, **kwargs: Any) -> str:
+        encoded = trace_stream.emit(*args, **kwargs)
+        if encoded is None:
+            raise RuntimeError("duplicate trace event escaped the stream adapter")
+        emitted_events.append(encoded)
+        return encoded
+
+    async def finalize_stream(status: str = "completed") -> str:
+        await envelope_repository.complete(
+            envelope_claim.envelope,
+            status=status,
+            events=emitted_events,
+        )
+        return "data: [DONE]\n\n"
+
+    yield sse(
         "turn_ack",
         {
             "source_turn_id": source_turn_id,
             "session_id": session_id,
         },
     )
+    if envelope_claim.conflict:
+        yield sse(
+            "turn_conflict",
+            {
+                "origin_session_id": origin_session_id,
+                "source_turn_id": source_turn_id,
+                "fingerprint": envelope_claim.envelope.fingerprint,
+            },
+        )
+        yield sse(
+            TraceEventType.CHAT_REPLY.value,
+            {"message": "同一个请求标识已绑定到不同内容，本轮不会继续处理。"},
+        )
+        yield "data: [DONE]\n\n"
+        return
+    if envelope_claim.replayed:
+        yield sse(
+            "turn_replay",
+            {
+                "origin_session_id": origin_session_id,
+                "source_turn_id": source_turn_id,
+                "fingerprint": envelope_claim.envelope.fingerprint,
+            },
+        )
+        yield sse(
+            TraceEventType.CHAT_REPLY.value,
+            {"message": "这条请求已处理过；为避免重复检索，本轮不会再次执行。"},
+        )
+        yield "data: [DONE]\n\n"
+        return
 
     clarification_service: ClarificationService | None = None
     consumed_correlation_id: str | None = None
@@ -113,24 +246,24 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
     topic_memory_service: TopicMemoryService | None = None
     resolved_context = None
     topic_resolution_invalid = False
-    if request.options.topic_id:
+    if research_topic_id:
         topic_memory_service = topic_memory_service_factory()
         topic_resolution = await topic_memory_service.resolve(
             session_id=session_id,
-            topic_id=request.options.topic_id,
+            topic_id=research_topic_id,
         )
         resolved_context = topic_resolution.context
         topic_resolution_invalid = resolved_context is None
 
-    reply_to_correlation_id = request.reply_to_correlation_id.strip()
+    reply_to_correlation_id = canonical["reply_to_correlation_id"]
     if reply_to_correlation_id:
         clarification_service = clarification_service_factory()
         consume_result = await clarification_service.consume(
             reply_to_correlation_id,
             session_id=session_id,
-            topic_id=request.options.topic_id,
+            topic_id=research_topic_id,
         )
-        yield _sse(
+        yield sse(
             "correlation_status",
             consume_result.sse_payload(reply_to_correlation_id),
         )
@@ -144,18 +277,18 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
                 and resolved_context is not None
             ):
                 dispatch = await turn_dispatcher.dispatch_research_offer_reply(
-                    query=request.query,
+                    query=query,
                     context=resolved_context,
                 )
             else:
                 dispatch = await turn_dispatcher.dispatch_clarification_reply(
-                    query=request.query,
+                    query=query,
                     session_id=session_id,
                 )
         else:
             if resolved_context is not None:
                 dispatch = await turn_dispatcher.dispatch(
-                    query=request.query,
+                    query=query,
                     session_id=session_id,
                     context=resolved_context,
                     memory_service=topic_memory_service,
@@ -168,14 +301,14 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
         dispatch = turn_dispatcher.dispatch_invalid_clarification_reply(session_id=session_id)
     else:
         dispatch = await turn_dispatcher.dispatch(
-            query=request.query,
+            query=query,
             session_id=session_id,
             context=resolved_context,
             memory_service=topic_memory_service,
         )
     classification = dispatch.classification
     decision = dispatch.decision
-    yield _sse(
+    yield sse(
         TraceEventType.TURN_CLASSIFIED.value,
         {
             "intent": classification.semantic_intent.value,
@@ -195,21 +328,22 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
             "source_turn_id": source_turn_id,
         }
     )
-    yield _sse("route_decision", initial_decision_payload)
+    trace_stream.bind_decision(decision.decision_id, phase="initial")
+    yield sse("route_decision", initial_decision_payload)
 
     if decision.action is RoutingAction.START_NEW_SESSION:
         scope_service: ScopeTransitionService = scope_transition_service_factory()
         execution = await scope_service.execute(
             origin_session_id=origin_session_id,
             source_turn_id=source_turn_id,
-            query=request.query,
-            subject=decision.selected_subject or request.query,
-            old_topic_id=request.options.topic_id,
+            query=query,
+            subject=decision.selected_subject or query,
+            old_topic_id=research_topic_id,
             initial_decision_id=decision.decision_id,
         )
         transition = execution.transition
         if execution.conflict:
-            yield _sse(
+            yield sse(
                 "turn_conflict",
                 {
                     "origin_session_id": origin_session_id,
@@ -217,13 +351,13 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
                     "transition_id": transition.transition_id,
                 },
             )
-            yield _sse(
+            yield sse(
                 TraceEventType.CHAT_REPLY.value,
                 {"message": "同一个请求标识对应了不同的新主题，本轮不会启动研究。"},
             )
-            yield "data: [DONE]\n\n"
+            yield await finalize_stream("conflict")
             return
-        yield _sse(
+        yield sse(
             "start_new_session",
             {
                 "new_session_id": transition.new_session_id,
@@ -233,25 +367,29 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
             },
         )
         if transition.second_decision_data is not None:
-            yield _sse("route_decision", transition.second_decision_data)
+            trace_stream.bind_decision(
+                str(transition.second_decision_data["decision_id"]),
+                phase="post_scope",
+            )
+            yield sse("route_decision", transition.second_decision_data)
         if (
             execution.replayed
             or transition.status is TransitionStatus.FAILED
             or not execution.should_execute_second_action
         ):
-            yield _sse(
+            yield sse(
                 TraceEventType.CHAT_REPLY.value,
                 {"message": "新的避雷主题范围已建立；已复用之前的处理结果。"},
             )
-            yield "data: [DONE]\n\n"
+            yield await finalize_stream()
             return
         post_scope_decision = execution.second_decision
         if post_scope_decision is None:
-            yield _sse(
+            yield sse(
                 TraceEventType.CHAT_REPLY.value,
                 {"message": "新主题已建立，但二次路由不可用，本轮不会启动研究。"},
             )
-            yield "data: [DONE]\n\n"
+            yield await finalize_stream("failed")
             return
         decision = post_scope_decision
         decision_phase = "post_scope"
@@ -259,42 +397,58 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
         research_topic_id = transition.new_topic_id
 
     if decision.action is not RoutingAction.RUN_RESEARCH:
+        assistant_message = dispatch.reply or decision.user_message
+
+        async def persist_control_exchange() -> None:
+            await envelope_repository.workspace.record_control_exchange(
+                session_id=origin_session_id,
+                source_turn_id=source_turn_id,
+                user_content=query,
+                assistant_content=assistant_message,
+            )
+
         if decision.action is RoutingAction.CLARIFY:
             if clarification_service is None:
                 clarification_service = clarification_service_factory()
             clarification = await clarification_service.open_clarification(
                 session_id=session_id,
                 source_turn_id=source_turn_id,
-                question=dispatch.reply or decision.user_message,
+                question=assistant_message,
             )
-            yield _sse("clarification_required", clarification.sse_payload())
+            yield sse("clarification_required", clarification.sse_payload())
         elif decision.action is RoutingAction.OFFER_RESEARCH:
             if clarification_service is None:
                 clarification_service = clarification_service_factory()
-            if request.options.topic_id is None:
-                yield _sse(
+            if research_topic_id is None:
+                await persist_control_exchange()
+                yield sse(
                     TraceEventType.CHAT_REPLY.value,
-                    {"message": dispatch.reply or decision.user_message},
+                    {"message": assistant_message},
                 )
-                yield "data: [DONE]\n\n"
+                yield await finalize_stream()
                 return
             offer = await clarification_service.open_research_offer(
                 session_id=origin_session_id,
-                topic_id=request.options.topic_id,
+                topic_id=research_topic_id,
                 source_turn_id=source_turn_id,
-                question=dispatch.reply or decision.user_message,
+                question=assistant_message,
             )
-            yield _sse("research_offer", offer.sse_payload())
-        yield _sse(
+            yield sse("research_offer", offer.sse_payload())
+        if (
+            research_topic_id is None
+            or classification.semantic_intent is SemanticIntent.PRODUCT_HELP
+        ):
+            await persist_control_exchange()
+        yield sse(
             TraceEventType.CHAT_REPLY.value,
-            {"message": dispatch.reply or decision.user_message},
+            {"message": assistant_message},
         )
-        yield "data: [DONE]\n\n"
+        yield await finalize_stream()
         return
 
     concrete_subject = decision.selected_subject
     if concrete_subject is None:
-        yield _sse(
+        yield sse(
             TraceEventType.RECOVERY.value,
             {
                 "kind": "research_authorization",
@@ -303,29 +457,29 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
                 "retryable": False,
             },
         )
-        yield _sse(
+        yield sse(
             TraceEventType.CHAT_REPLY.value,
             {"message": "请先明确需要避雷的具体对象，本轮不会启动检索。"},
         )
-        yield "data: [DONE]\n\n"
+        yield await finalize_stream()
         return
 
-    platform_list = sorted(p.strip() for p in request.options.platforms if p.strip())
-    if not platform_list:
-        platform_list = settings.default_platform_list
     workspace = ResearchWorkspaceStore()
     topic = await workspace.ensure_topic(
         session_id=session_id,
-        query=request.query,
+        query=query,
         topic_id=research_topic_id,
     )
     await workspace.record_message(
         session_id=session_id,
         topic_id=topic.id,
         role="user",
-        content=request.query,
+        content=query,
     )
-    workspace_context = await workspace.build_context(topic_id=topic.id)
+    workspace_context = await workspace.build_context(
+        session_id=session_id,
+        topic_id=topic.id,
+    )
     (
         research_repository,
         chat_grant_factory,
@@ -355,21 +509,18 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
         correlation_id=consumed_correlation_id,
     )
     research_command = await research_facade.prepare_chat(chat_grant)
+    trace_stream.bind_run(research_command.run_id)
     turn_intent = (
         ChatTurnIntent.EVIDENCE_EXPANSION
         if classification.semantic_intent is SemanticIntent.EVIDENCE_EXPANSION
         else ChatTurnIntent.NEW_RESEARCH_TOPIC
     )
-    effective_deep_mode = request.options.deep_mode or (
-        request.options.approval is not None
-        and request.options.approval.decision == ApprovalDecision.APPROVED
-    )
     research_contract = build_research_contract(
-        query=request.query,
+        query=query,
         intent=turn_intent,
         platforms=platform_list,
         deep_mode=effective_deep_mode,
-        max_iterations=request.options.max_iterations,
+        max_iterations=max_iterations,
         memory=workspace_context,
     )
     retrieved_evidence = []
@@ -382,7 +533,7 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
         try:
             return write_report_audit_files(
                 payload,
-                query=request.query,
+                query=query,
                 platforms=platform_list,
                 session_id=session_id,
                 cache_hit=cache_hit,
@@ -429,7 +580,11 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
             web_corpus=final_state.get("web_corpus"),
         )
         indexed_count = await index_evidence_chunks(
-            await workspace.list_evidence_chunks(topic_id=topic.id, run_id=run_id)
+            await workspace.list_evidence_chunks(
+                session_id=session_id,
+                topic_id=topic.id,
+                run_id=run_id,
+            )
         )
         indexed_plan_count = await index_plan_chunk(
             final_state.get("current_plan"),
@@ -469,7 +624,7 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
     run_id = await workspace.create_run(
         session_id=session_id,
         topic_id=topic.id,
-        query=request.query,
+        query=query,
         platforms=platform_list,
         mode="deep_crawl" if effective_deep_mode else "research_run",
         run_id=research_command.run_id,
@@ -478,13 +633,13 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
 
     dispatch_claimed = False
     try:
-        yield _sse(TraceEventType.GOAL_CONTRACT.value, research_contract.model_dump(mode="json"))
-        yield _sse(
+        yield sse(TraceEventType.GOAL_CONTRACT.value, research_contract.model_dump(mode="json"))
+        yield sse(
             TraceEventType.BRANCH_START.value,
             {"name": "rag_memory", "topic_id": topic.id},
         )
         retrieved_evidence, retrieved_reports, retrieved_plans = await retrieve_relevant_context(
-            query=request.query,
+            query=query,
             topic_id=topic.id,
         )
         retrieved_context_text = format_retrieved_context(retrieved_evidence)
@@ -498,8 +653,8 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
             retrieved_reports=retrieved_reports,
             retrieved_plans=retrieved_plans,
         )
-        yield _sse(TraceEventType.MEMORY_USED.value, conversation_memory.model_dump(mode="json"))
-        yield _sse(
+        yield sse(TraceEventType.MEMORY_USED.value, conversation_memory.model_dump(mode="json"))
+        yield sse(
             TraceEventType.RAG_RETRIEVAL.value,
             {
                 "topic_results": len(retrieved_evidence),
@@ -508,7 +663,7 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
                 "same_topic_default": True,
             },
         )
-        yield _sse(
+        yield sse(
             TraceEventType.BRANCH_RESULT.value,
             {
                 "name": "rag_memory",
@@ -516,7 +671,7 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
             },
         )
         if retrieved_evidence:
-            yield _sse(
+            yield sse(
                 TraceEventType.RAG_CONTEXT_USED.value,
                 {
                     "items": [
@@ -527,14 +682,21 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
                 },
             )
         for approval in research_contract.approval_required:
-            yield _sse(TraceEventType.APPROVAL_REQUIRED.value, approval.model_dump(mode="json"))
+            yield sse(TraceEventType.APPROVAL_REQUIRED.value, approval.model_dump(mode="json"))
 
         # ── Cache check ───────────────────────────────────────────────────────
-        cached = await get_cached_report(request.query, platform_list)
+        cached = await get_cached_report(
+            query=query,
+            platforms=platform_list,
+            session_id=session_id,
+            topic_id=topic.id,
+            subject=concrete_subject,
+            router_version=decision.router_version,
+        )
         if cached:
             claim = await research_facade.claim(research_command)
             if not claim.claimed:
-                yield _sse(
+                yield sse(
                     TraceEventType.RECOVERY.value,
                     {
                         "kind": "research_dispatch",
@@ -543,10 +705,10 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
                         "retryable": False,
                     },
                 )
-                yield "data: [DONE]\n\n"
+                yield await finalize_stream("dispatch_rejected")
                 return
             dispatch_claimed = True
-            yield _sse(TraceEventType.CACHE_HIT.value, {"ttl_seconds": 86400})
+            yield sse(TraceEventType.CACHE_HIT.value, {"ttl_seconds": 86400})
             cached_payload = report_payload_with_markdown(cached)
             cached_payload = await _complete_workspace_run(
                 run_id=run_id,
@@ -555,9 +717,9 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
             )
             await research_facade.mark_completed(research_command)
             dispatch_claimed = False
-            yield _sse(TraceEventType.EVAL_METRIC.value, _eval_payload(cached_payload))
-            yield _sse(TraceEventType.FINAL_REPORT.value, cached_payload)
-            yield "data: [DONE]\n\n"
+            yield sse(TraceEventType.EVAL_METRIC.value, _eval_payload(cached_payload))
+            yield sse(TraceEventType.FINAL_REPORT.value, cached_payload)
+            yield await finalize_stream()
             return
 
         # Default preflight checks only credential presence. Active browser probes are
@@ -571,7 +733,7 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
             blocking_auth = [*blocking_auth, *auth_probe_failures(auth_results)]
         if blocking_auth:
             await workspace.complete_run(run_id=run_id, report=None, status="auth_required")
-            yield _sse(
+            yield sse(
                 TraceEventType.RECOVERY.value,
                 {
                     "kind": "auth",
@@ -579,7 +741,7 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
                     "retryable": True,
                 },
             )
-            yield _sse(
+            yield sse(
                 TraceEventType.AUTH_REQUIRED.value,
                 {
                     "platforms": blocking_auth,
@@ -592,26 +754,13 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
                     },
                 },
             )
-            yield "data: [DONE]\n\n"
+            yield await finalize_stream("auth_required")
             return
 
         # ── Full graph run ────────────────────────────────────────────────────
-        yield _sse(
-            TraceEventType.AGENT_START.value,
-            {
-                "name": "clarifier",
-                "workspace": {
-                    "session_id": session_id,
-                    "topic_id": topic.id,
-                    "run_id": run_id,
-                    "prior_evidence_count": workspace_context.evidence_count,
-                },
-            },
-        )
-
         claim = await research_facade.claim(research_command)
         if not claim.claimed:
-            yield _sse(
+            yield sse(
                 TraceEventType.RECOVERY.value,
                 {
                     "kind": "research_dispatch",
@@ -620,12 +769,12 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
                     "retryable": False,
                 },
             )
-            yield "data: [DONE]\n\n"
+            yield await finalize_stream("dispatch_rejected")
             return
         dispatch_claimed = True
         graph = build_graph(research_command, include_clarifier=False)
         initial_state = {
-            "user_query": request.query,
+            "user_query": query,
             "session_id": session_id,
             "topic_id": topic.id,
             "run_id": run_id,
@@ -643,7 +792,7 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
             "evaluation_snapshot": None,
             "deep_mode": effective_deep_mode,
             "iteration": 0,
-            "max_iterations": request.options.max_iterations,
+            "max_iterations": max_iterations,
             "clarification_assessment": None,
             "current_plan": None,
             "plan_history": [],
@@ -675,7 +824,13 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
                         "synthesizer",
                     "reflector",
                 ):
-                    yield _sse(TraceEventType.AGENT_START.value, {"name": node})
+                    yield sse(
+                        TraceEventType.AGENT_START.value,
+                        {"name": node},
+                        producer="graph_adapter",
+                        node=node,
+                        iteration=int(final_state.get("iteration", 0) or 0),
+                    )
 
             if kind == "on_chain_end":
                 output = event.get("data", {}).get("output", {})
@@ -690,12 +845,20 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
                         if output.get(key) is not None:
                             final_state[key] = output[key]
 
+                    graph_events: list[dict[str, Any]] = []
                     for trace_event in output.get("trace_events") or []:
                         if hasattr(trace_event, "model_dump"):
                             te = trace_event.model_dump()
                         else:
                             te = trace_event
-                        yield _sse(te["type"], te["payload"])
+                        graph_events.append(te)
+                    for encoded in emit_graph_trace_events(
+                        trace_stream,
+                        node=str(event.get("name") or "graph"),
+                        iteration=int(output.get("iteration", 0) or 0),
+                        events=graph_events,
+                    ):
+                        yield encoded
 
                     if output.get("report") and report_dict is None:
                         report_obj = output["report"]
@@ -704,10 +867,24 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
             if kind == "on_chain_stream":
                 chunk = event.get("data", {}).get("chunk", "")
                 if chunk:
-                    yield _sse(TraceEventType.TOKEN.value, {"text": str(chunk)})
+                    yield sse(
+                        TraceEventType.TOKEN.value,
+                        {"text": str(chunk)},
+                        producer="graph_adapter",
+                        node=str(event.get("name") or "graph"),
+                        iteration=int(final_state.get("iteration", 0) or 0),
+                    )
 
         if report_dict:
-            await set_cached_report(request.query, platform_list, report_dict)
+            await set_cached_report(
+                query=query,
+                platforms=platform_list,
+                session_id=session_id,
+                topic_id=topic.id,
+                subject=concrete_subject,
+                router_version=decision.router_version,
+                report=report_dict,
+            )
         final_payload = await _complete_workspace_run(
             run_id=run_id,
             payload=report_dict,
@@ -716,10 +893,10 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
         )
         await research_facade.mark_completed(research_command)
         dispatch_claimed = False
-        yield _sse(TraceEventType.EVAL_METRIC.value, _eval_payload(final_payload))
-        yield _sse(TraceEventType.FINAL_REPORT.value, final_payload)
+        yield sse(TraceEventType.EVAL_METRIC.value, _eval_payload(final_payload))
+        yield sse(TraceEventType.FINAL_REPORT.value, final_payload)
 
-        yield "data: [DONE]\n\n"
+        yield await finalize_stream()
 
     except asyncio.CancelledError:
         if dispatch_claimed:
@@ -733,19 +910,19 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
             role="assistant",
             content=message,
         )
-        yield _sse(
+        yield sse(
             TraceEventType.RUN_PAUSED.value,
             {"run_id": run_id, "message": message},
         )
-        yield "data: [DONE]\n\n"
+        yield await finalize_stream("paused")
     except Exception as exc:
         if dispatch_claimed:
             await research_facade.mark_uncertain(research_command, str(exc))
             dispatch_claimed = False
         logger.error("chat_stream_error", error=str(exc), session_id=session_id)
         await workspace.complete_run(run_id=run_id, report=None, status="failed")
-        yield _sse(TraceEventType.ERROR.value, {"message": str(exc)})
-        yield "data: [DONE]\n\n"
+        yield sse(TraceEventType.ERROR.value, {"message": str(exc)})
+        yield await finalize_stream("failed")
     finally:
         unregister_run(run_id)
         await close_redis()

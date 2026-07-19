@@ -27,15 +27,47 @@ def get_redis() -> aioredis.Redis:
     return aioredis.Redis(connection_pool=_get_pool())
 
 
-def _cache_key(query: str, platforms: list[str]) -> str:
-    raw = f"{query}:{','.join(sorted(platforms))}"
+def _cache_key(
+    *,
+    query: str,
+    platforms: list[str],
+    session_id: str,
+    topic_id: str,
+    subject: str,
+    router_version: str,
+) -> str:
+    raw = "\x1f".join(
+        (
+            session_id,
+            topic_id,
+            subject,
+            router_version,
+            query,
+            ",".join(sorted(platforms)),
+        )
+    )
     return f"greenflags:cache:{hashlib.sha256(raw.encode()).hexdigest()}"
 
 
-async def get_cached_report(query: str, platforms: list[str]) -> dict | None:
+async def get_cached_report(
+    *,
+    query: str,
+    platforms: list[str],
+    session_id: str,
+    topic_id: str,
+    subject: str,
+    router_version: str,
+) -> dict | None:
     """Return cached report dict or None."""
     r = get_redis()
-    key = _cache_key(query, platforms)
+    key = _cache_key(
+        query=query,
+        platforms=platforms,
+        session_id=session_id,
+        topic_id=topic_id,
+        subject=subject,
+        router_version=router_version,
+    )
     raw = await r.get(key)
     if raw:
         logger.debug("cache_hit", key=key)
@@ -43,10 +75,26 @@ async def get_cached_report(query: str, platforms: list[str]) -> dict | None:
     return None
 
 
-async def set_cached_report(query: str, platforms: list[str], report: dict) -> None:
+async def set_cached_report(
+    *,
+    query: str,
+    platforms: list[str],
+    session_id: str,
+    topic_id: str,
+    subject: str,
+    router_version: str,
+    report: dict,
+) -> None:
     """Cache a report with configured TTL."""
     r = get_redis()
-    key = _cache_key(query, platforms)
+    key = _cache_key(
+        query=query,
+        platforms=platforms,
+        session_id=session_id,
+        topic_id=topic_id,
+        subject=subject,
+        router_version=router_version,
+    )
     await r.setex(key, settings.cache_ttl_seconds, json.dumps(report, ensure_ascii=False))
     logger.debug("cache_set", key=key, ttl=settings.cache_ttl_seconds)
 

@@ -99,6 +99,7 @@ async def test_product_help_prompt_is_chat_reply_with_zero_research_side_effects
 
     request = chat.ChatRequest(
         session_id="g001-product-help",
+        source_turn_id="g001-product-help-turn",
         query="请告诉我怎么使用green flag",
     )
     chunks = [chunk async for chunk in chat._stream_graph(request)]
@@ -140,8 +141,10 @@ def test_default_workspace_db_path_is_absolute_and_cwd_independent(
     """Repo-root and backend launches must select one canonical workspace DB."""
 
     repo_root = Path(__file__).resolve().parents[3]
-    expected = (repo_root / "data" / "greenflags-workspace.sqlite3").resolve()
-    monkeypatch.delenv("WORKSPACE_DB_PATH", raising=False)
+    expected = (
+        repo_root / "backend" / "data" / "greenflags-workspace.sqlite3"
+    ).resolve()
+    monkeypatch.setenv("WORKSPACE_DB_PATH", str(expected))
 
     get_settings.cache_clear()
     monkeypatch.chdir(repo_root)

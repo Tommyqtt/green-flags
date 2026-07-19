@@ -4,7 +4,7 @@ from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # backend/src/greenflags/config.py → repo root
@@ -91,7 +91,7 @@ class Settings(BaseSettings):
     auth_probe_timeout_seconds: float = 75.0
 
     # ── Local research workspace ──────────────────────────────────────────────
-    workspace_db_path: str = "./data/greenflags-workspace.sqlite3"
+    workspace_db_path: str = Field(default="", alias="WORKSPACE_DB_PATH")
     workspace_evidence_retention: str = "excerpt"  # metadata | excerpt
     workspace_evidence_excerpt_chars: int = 240
 
@@ -122,6 +122,26 @@ class Settings(BaseSettings):
         if fallback.is_dir():
             return str(fallback.resolve())
         return str(path)
+
+    @field_validator("workspace_db_path", mode="after")
+    @classmethod
+    def require_absolute_workspace_db_path(cls, value: str) -> str:
+        raw = value.strip()
+        if not raw:
+            return ""
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            raise ValueError("WORKSPACE_DB_PATH must be an absolute path")
+        return str(path.resolve())
+
+    @model_validator(mode="after")
+    def keep_legacy_and_workspace_databases_distinct(self) -> "Settings":
+        legacy = Path(self.sqlite_path).expanduser()
+        if not legacy.is_absolute():
+            legacy = (_REPO_ROOT / legacy).resolve()
+        if self.workspace_db_path and legacy == Path(self.workspace_db_path):
+            raise ValueError("SQLITE_PATH and WORKSPACE_DB_PATH must remain distinct")
+        return self
 
     @property
     def is_demo_mode(self) -> bool:

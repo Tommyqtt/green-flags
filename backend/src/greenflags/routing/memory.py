@@ -6,10 +6,8 @@ import hashlib
 from dataclasses import dataclass
 from enum import StrEnum
 
-import aiosqlite
-
 from greenflags.routing.models import MemoryAssessment, MemoryState, ResolvedContext
-from greenflags.storage.research_workspace import ResearchWorkspaceStore
+from greenflags.storage.research_workspace import CONTROL_TOPIC_INTENT, ResearchWorkspaceStore
 
 
 class TopicResolutionStatus(StrEnum):
@@ -33,7 +31,7 @@ class TopicMemoryService:
 
     async def resolve(self, *, session_id: str, topic_id: str) -> TopicResolution:
         await self.workspace.init()
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             topic_rows = await db.execute_fetchall(
                 "SELECT session_id, title, current_intent FROM topics WHERE id=?",
                 (topic_id,),
@@ -43,6 +41,8 @@ class TopicMemoryService:
             owner_session_id, title, current_intent = topic_rows[0]
             if owner_session_id != session_id:
                 return TopicResolution(TopicResolutionStatus.OWNER_MISMATCH, None)
+            if current_intent == CONTROL_TOPIC_INTENT:
+                return TopicResolution(TopicResolutionStatus.NOT_FOUND, None)
             recent_rows = await db.execute_fetchall(
                 """
                 SELECT content FROM messages
@@ -52,7 +52,10 @@ class TopicMemoryService:
                 (session_id, topic_id),
             )
 
-        workspace_context = await self.workspace.build_context(topic_id=topic_id)
+        workspace_context = await self.workspace.build_context(
+            session_id=session_id,
+            topic_id=topic_id,
+        )
         source_text = " ".join((str(title), str(current_intent), workspace_context.summary))
         entities = tuple(term for term in _ENTITY_TERMS if term in source_text)
         return TopicResolution(
@@ -72,7 +75,7 @@ class TopicMemoryService:
         topic_id = context.active_topic_id
         if topic_id is None:
             return _assessment(topic_id="none", state=MemoryState.UNKNOWN, artifact_ids=())
-        async with aiosqlite.connect(self.workspace.db_path) as db:
+        async with self.workspace.connect() as db:
             report_rows = await db.execute_fetchall(
                 """
                 SELECT id FROM runs

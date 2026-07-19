@@ -27,7 +27,11 @@ async def test_capability_question_never_builds_research_graph(monkeypatch, tmp_
     monkeypatch.setattr(chat, "build_graph", fail_build_graph)
     monkeypatch.setattr(chat, "close_redis", noop)
 
-    request = chat.ChatRequest(session_id="routing-test", query="你是做什么的")
+    request = chat.ChatRequest(
+        session_id="routing-test",
+        source_turn_id="routing-test-turn",
+        query="你是做什么的",
+    )
     chunks = [chunk async for chunk in chat._stream_graph(request)]
 
     events = [
