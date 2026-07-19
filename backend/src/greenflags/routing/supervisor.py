@@ -277,6 +277,30 @@ class TurnSupervisor:
 
         return self._safe_unknown(context, last_error)
 
+    async def classify_clarification_reply(
+        self,
+        query: str,
+        context: ResolvedContext,
+    ) -> TurnClassification:
+        """Inherit pitfall intent only after a validated clarification consume."""
+
+        normalized = _normalize(query)
+        if _looks_like_prompt_injection(normalized):
+            return self._safe_unknown(context, "prompt_injection_guard")
+        subject = _clarification_subject(normalized)
+        return TurnClassification(
+            semantic_intent=SemanticIntent.PITFALL_RESEARCH,
+            confidence=0.99,
+            candidate_subject=subject,
+            topic_relation_hint=_relation_for(context),
+            explicit_research_request=True,
+            classifier_version="clarification-continuation-v1",
+            diagnostics=(
+                "correlated_clarification_reply",
+                "subject_present" if subject else "subject_missing",
+            ),
+        )
+
     def _fast_path(
         self,
         normalized: str,
@@ -428,6 +452,26 @@ def _candidate_subject(value: str, *, vague_requests: frozenset[str]) -> str | N
     if bare in vague_requests:
         return None
     return bare or None
+
+
+def _clarification_subject(value: str) -> str | None:
+    bare = value.strip(_TRAILING_PUNCTUATION)
+    if bare in {
+        "",
+        "这个",
+        "那个",
+        "不知道",
+        "随便",
+        "继续",
+        "好",
+        "好的",
+        "嗯",
+        "避雷",
+        "避雷一下",
+        "帮我避雷一下",
+    }:
+        return None
+    return bare
 
 
 def _relation_for(context: ResolvedContext) -> TopicRelation:

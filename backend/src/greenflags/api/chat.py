@@ -29,6 +29,11 @@ from greenflags.auth import auth_probe_failures, auth_required, check_platform_a
 from greenflags.config import get_settings
 from greenflags.reporting import report_payload_with_markdown, write_report_audit_files
 from greenflags.routing.application import ChatTurnDispatcher
+from greenflags.routing.correlations import (
+    ClarificationService,
+    ConsumeOutcome,
+    build_clarification_service,
+)
 from greenflags.routing.models import RoutingAction, SemanticIntent
 from greenflags.routing.supervisor import build_default_supervisor
 from greenflags.schemas import ApprovalDecision, ChatTurnIntent, TraceEventType
@@ -46,6 +51,7 @@ logger = structlog.get_logger(__name__)
 router = APIRouter()
 settings = get_settings()
 turn_dispatcher = ChatTurnDispatcher(supervisor=build_default_supervisor())
+clarification_service_factory = build_clarification_service
 
 
 class ChatApproval(BaseModel):
@@ -64,6 +70,7 @@ class ChatOptions(BaseModel):
 class ChatRequest(BaseModel):
     source_turn_id: str = ""
     session_id: str = ""
+    reply_to_correlation_id: str = ""
     query: str
     options: ChatOptions = Field(default_factory=ChatOptions)
 
@@ -86,7 +93,29 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
         },
     )
 
-    dispatch = await turn_dispatcher.dispatch(query=request.query, session_id=session_id)
+    clarification_service: ClarificationService | None = None
+    reply_to_correlation_id = request.reply_to_correlation_id.strip()
+    if reply_to_correlation_id:
+        clarification_service = clarification_service_factory()
+        consume_result = await clarification_service.consume(
+            reply_to_correlation_id,
+            session_id=session_id,
+        )
+        yield _sse(
+            "correlation_status",
+            consume_result.sse_payload(reply_to_correlation_id),
+        )
+        if consume_result.outcome is ConsumeOutcome.CONSUMED:
+            dispatch = await turn_dispatcher.dispatch_clarification_reply(
+                query=request.query,
+                session_id=session_id,
+            )
+        else:
+            dispatch = turn_dispatcher.dispatch_invalid_clarification_reply(
+                session_id=session_id
+            )
+    else:
+        dispatch = await turn_dispatcher.dispatch(query=request.query, session_id=session_id)
     classification = dispatch.classification
     decision = dispatch.decision
     yield _sse(
@@ -104,6 +133,15 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
     yield _sse("route_decision", decision.model_dump(mode="json"))
 
     if decision.action is not RoutingAction.RUN_RESEARCH:
+        if decision.action is RoutingAction.CLARIFY:
+            if clarification_service is None:
+                clarification_service = clarification_service_factory()
+            clarification = await clarification_service.open_clarification(
+                session_id=session_id,
+                source_turn_id=source_turn_id,
+                question=dispatch.reply or decision.user_message,
+            )
+            yield _sse("clarification_required", clarification.sse_payload())
         yield _sse(
             TraceEventType.CHAT_REPLY.value,
             {"message": dispatch.reply or decision.user_message},

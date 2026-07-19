@@ -41,12 +41,38 @@ class ChatTurnDispatcher:
         # memory assessment, and subject transitions belong to G006/G008.
         context = ResolvedContext(session_id=session_id)
         classification = await self.supervisor.classify(query, context)
+        return self._decide(classification, context)
+
+    async def dispatch_clarification_reply(
+        self,
+        *,
+        query: str,
+        session_id: str,
+    ) -> TurnDispatch:
+        context = ResolvedContext(session_id=session_id)
+        classification = await self.supervisor.classify_clarification_reply(query, context)
+        return self._decide(classification, context)
+
+    def dispatch_invalid_clarification_reply(self, *, session_id: str) -> TurnDispatch:
+        context = ResolvedContext(session_id=session_id)
+        classification = TurnClassification(
+            semantic_intent="pitfall_research",
+            confidence=1.0,
+            candidate_subject=None,
+            topic_relation_hint="no_active_topic",
+            explicit_research_request=False,
+            classifier_version="invalid-clarification-correlation-v1",
+            diagnostics=("invalid_clarification_correlation",),
+        )
+        return self._decide(classification, context)
+
+    def _decide(
+        self,
+        classification: TurnClassification,
+        context: ResolvedContext,
+    ) -> TurnDispatch:
         decision = self.policy.decide(
-            PolicyInput(
-                classification=classification,
-                context=context,
-                memory_assessment=None,
-            )
+            PolicyInput(classification=classification, context=context, memory_assessment=None)
         )
         return TurnDispatch(
             classification=classification,

@@ -26,6 +26,30 @@ class StubBackend:
         return self.response
 
 
+class StubClarification:
+    def sse_payload(self) -> dict[str, Any]:
+        return {
+            "correlation_id": "g004-correlation",
+            "correlation_kind": "clarification",
+            "status": "open",
+            "expires_at": "2026-07-20T00:30:00+00:00",
+            "session_id": "g004",
+            "topic_id": None,
+            "topic_scope": "__control__",
+            "expected_slots": ["subject"],
+            "message": "请补充具体避雷对象。",
+        }
+
+
+class StubClarificationService:
+    def __init__(self) -> None:
+        self.open_calls = 0
+
+    async def open_clarification(self, **_kwargs: Any) -> StubClarification:
+        self.open_calls += 1
+        return StubClarification()
+
+
 def _classification_response(intent: SemanticIntent) -> str:
     return json.dumps(
         {
@@ -123,6 +147,12 @@ async def test_non_research_dispatch_has_zero_research_side_effects(
         raise AssertionError(f"non-research action reached {name}")
 
     monkeypatch.setattr(chat, "turn_dispatcher", _dispatcher(case), raising=False)
+    clarification_service = StubClarificationService()
+    monkeypatch.setattr(
+        chat,
+        "clarification_service_factory",
+        lambda: clarification_service,
+    )
     monkeypatch.setattr(chat, "ResearchWorkspaceStore", forbidden_sync("workspace"))
     monkeypatch.setattr(chat, "build_research_contract", forbidden_sync("research_contract"))
     monkeypatch.setattr(
@@ -170,19 +200,25 @@ async def test_non_research_dispatch_has_zero_research_side_effects(
     chunks = [chunk async for chunk in chat._stream_graph(request)]
     events = _decode(chunks)
 
-    assert [event["type"] for event in events] == [
+    expected_types = [
         "turn_ack",
         "turn_classified",
         "route_decision",
-        "chat_reply",
     ]
+    if expected_action is RoutingAction.CLARIFY:
+        expected_types.append("clarification_required")
+    expected_types.append("chat_reply")
+    assert [event["type"] for event in events] == expected_types
     assert events[0]["payload"]["source_turn_id"] == f"turn-{case}"
     assert events[1]["payload"]["intent"] == expected_intent.value
     assert events[2]["payload"]["action"] == expected_action.value
-    assert "避雷" in events[3]["payload"]["message"]
+    assert "避雷" in events[-1]["payload"]["message"]
     assert not any(event["type"] == "error" for event in events)
     assert chunks[-1] == "data: [DONE]\n\n"
     assert calls == dict.fromkeys(calls, 0)
+    assert clarification_service.open_calls == (
+        1 if expected_action is RoutingAction.CLARIFY else 0
+    )
 
 
 @pytest.mark.asyncio
