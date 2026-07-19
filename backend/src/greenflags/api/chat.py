@@ -32,9 +32,16 @@ from greenflags.routing.application import ChatTurnDispatcher
 from greenflags.routing.correlations import (
     ClarificationService,
     ConsumeOutcome,
+    CorrelationKind,
     build_clarification_service,
 )
+from greenflags.routing.memory import TopicMemoryService, build_topic_memory_service
 from greenflags.routing.models import RoutingAction, SemanticIntent
+from greenflags.routing.scope_transitions import (
+    ScopeTransitionService,
+    TransitionStatus,
+    build_scope_transition_service,
+)
 from greenflags.routing.supervisor import build_default_supervisor
 from greenflags.schemas import ApprovalDecision, ChatTurnIntent, TraceEventType
 from greenflags.storage.rag_index import (
@@ -52,6 +59,8 @@ router = APIRouter()
 settings = get_settings()
 turn_dispatcher = ChatTurnDispatcher(supervisor=build_default_supervisor())
 clarification_service_factory = build_clarification_service
+topic_memory_service_factory = build_topic_memory_service
+scope_transition_service_factory = build_scope_transition_service
 
 
 class ChatApproval(BaseModel):
@@ -84,6 +93,8 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
     """Run LangGraph pipeline and yield SSE-formatted events."""
 
     session_id = request.session_id or str(uuid.uuid4())
+    origin_session_id = session_id
+    research_topic_id = request.options.topic_id
     source_turn_id = request.source_turn_id.strip() or str(uuid.uuid4())
     yield _sse(
         "turn_ack",
@@ -94,28 +105,67 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
     )
 
     clarification_service: ClarificationService | None = None
+    topic_memory_service: TopicMemoryService | None = None
+    resolved_context = None
+    topic_resolution_invalid = False
+    if request.options.topic_id:
+        topic_memory_service = topic_memory_service_factory()
+        topic_resolution = await topic_memory_service.resolve(
+            session_id=session_id,
+            topic_id=request.options.topic_id,
+        )
+        resolved_context = topic_resolution.context
+        topic_resolution_invalid = resolved_context is None
+
     reply_to_correlation_id = request.reply_to_correlation_id.strip()
     if reply_to_correlation_id:
         clarification_service = clarification_service_factory()
         consume_result = await clarification_service.consume(
             reply_to_correlation_id,
             session_id=session_id,
+            topic_id=request.options.topic_id,
         )
         yield _sse(
             "correlation_status",
             consume_result.sse_payload(reply_to_correlation_id),
         )
         if consume_result.outcome is ConsumeOutcome.CONSUMED:
-            dispatch = await turn_dispatcher.dispatch_clarification_reply(
-                query=request.query,
-                session_id=session_id,
-            )
+            consumed = consume_result.correlation
+            if (
+                consumed is not None
+                and consumed.kind is CorrelationKind.RESEARCH_OFFER
+                and resolved_context is not None
+            ):
+                dispatch = await turn_dispatcher.dispatch_research_offer_reply(
+                    query=request.query,
+                    context=resolved_context,
+                )
+            else:
+                dispatch = await turn_dispatcher.dispatch_clarification_reply(
+                    query=request.query,
+                    session_id=session_id,
+                )
         else:
-            dispatch = turn_dispatcher.dispatch_invalid_clarification_reply(
-                session_id=session_id
-            )
+            if resolved_context is not None:
+                dispatch = await turn_dispatcher.dispatch(
+                    query=request.query,
+                    session_id=session_id,
+                    context=resolved_context,
+                    memory_service=topic_memory_service,
+                )
+            else:
+                dispatch = turn_dispatcher.dispatch_invalid_clarification_reply(
+                    session_id=session_id
+                )
+    elif topic_resolution_invalid:
+        dispatch = turn_dispatcher.dispatch_invalid_clarification_reply(session_id=session_id)
     else:
-        dispatch = await turn_dispatcher.dispatch(query=request.query, session_id=session_id)
+        dispatch = await turn_dispatcher.dispatch(
+            query=request.query,
+            session_id=session_id,
+            context=resolved_context,
+            memory_service=topic_memory_service,
+        )
     classification = dispatch.classification
     decision = dispatch.decision
     yield _sse(
@@ -130,7 +180,75 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
             "diagnostics": list(classification.diagnostics),
         },
     )
-    yield _sse("route_decision", decision.model_dump(mode="json"))
+    initial_decision_payload = decision.model_dump(mode="json")
+    initial_decision_payload.update(
+        {
+            "decision_phase": "initial",
+            "origin_session_id": origin_session_id,
+            "source_turn_id": source_turn_id,
+        }
+    )
+    yield _sse("route_decision", initial_decision_payload)
+
+    if decision.action is RoutingAction.START_NEW_SESSION:
+        scope_service: ScopeTransitionService = scope_transition_service_factory()
+        execution = await scope_service.execute(
+            origin_session_id=origin_session_id,
+            source_turn_id=source_turn_id,
+            query=request.query,
+            subject=decision.selected_subject or request.query,
+            old_topic_id=request.options.topic_id,
+            initial_decision_id=decision.decision_id,
+        )
+        transition = execution.transition
+        if execution.conflict:
+            yield _sse(
+                "turn_conflict",
+                {
+                    "origin_session_id": origin_session_id,
+                    "source_turn_id": source_turn_id,
+                    "transition_id": transition.transition_id,
+                },
+            )
+            yield _sse(
+                TraceEventType.CHAT_REPLY.value,
+                {"message": "同一个请求标识对应了不同的新主题，本轮不会启动研究。"},
+            )
+            yield "data: [DONE]\n\n"
+            return
+        yield _sse(
+            "start_new_session",
+            {
+                "new_session_id": transition.new_session_id,
+                "new_topic_id": transition.new_topic_id,
+                "origin_session_id": origin_session_id,
+                "transition_id": transition.transition_id,
+            },
+        )
+        if transition.second_decision_data is not None:
+            yield _sse("route_decision", transition.second_decision_data)
+        if (
+            execution.replayed
+            or transition.status is TransitionStatus.FAILED
+            or not execution.should_execute_second_action
+        ):
+            yield _sse(
+                TraceEventType.CHAT_REPLY.value,
+                {"message": "新的避雷主题范围已建立；已复用之前的处理结果。"},
+            )
+            yield "data: [DONE]\n\n"
+            return
+        post_scope_decision = execution.second_decision
+        if post_scope_decision is None:
+            yield _sse(
+                TraceEventType.CHAT_REPLY.value,
+                {"message": "新主题已建立，但二次路由不可用，本轮不会启动研究。"},
+            )
+            yield "data: [DONE]\n\n"
+            return
+        decision = post_scope_decision
+        session_id = transition.new_session_id
+        research_topic_id = transition.new_topic_id
 
     if decision.action is not RoutingAction.RUN_RESEARCH:
         if decision.action is RoutingAction.CLARIFY:
@@ -142,6 +260,23 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
                 question=dispatch.reply or decision.user_message,
             )
             yield _sse("clarification_required", clarification.sse_payload())
+        elif decision.action is RoutingAction.OFFER_RESEARCH:
+            if clarification_service is None:
+                clarification_service = clarification_service_factory()
+            if request.options.topic_id is None:
+                yield _sse(
+                    TraceEventType.CHAT_REPLY.value,
+                    {"message": dispatch.reply or decision.user_message},
+                )
+                yield "data: [DONE]\n\n"
+                return
+            offer = await clarification_service.open_research_offer(
+                session_id=origin_session_id,
+                topic_id=request.options.topic_id,
+                source_turn_id=source_turn_id,
+                question=dispatch.reply or decision.user_message,
+            )
+            yield _sse("research_offer", offer.sse_payload())
         yield _sse(
             TraceEventType.CHAT_REPLY.value,
             {"message": dispatch.reply or decision.user_message},
@@ -156,7 +291,7 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
     topic = await workspace.ensure_topic(
         session_id=session_id,
         query=request.query,
-        topic_id=request.options.topic_id,
+        topic_id=research_topic_id,
     )
     await workspace.record_message(
         session_id=session_id,

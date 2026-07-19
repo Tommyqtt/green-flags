@@ -19,6 +19,7 @@ CLARIFICATION_TTL = timedelta(minutes=30)
 
 class CorrelationKind(StrEnum):
     CLARIFICATION = "clarification"
+    RESEARCH_OFFER = "research_offer"
 
 
 class CorrelationStatus(StrEnum):
@@ -87,7 +88,11 @@ class ConsumeResult:
     def sse_payload(self, correlation_id: str) -> dict[str, object]:
         payload: dict[str, object] = {
             "correlation_id": correlation_id,
-            "correlation_kind": CorrelationKind.CLARIFICATION.value,
+            "correlation_kind": (
+                self.correlation.kind.value
+                if self.correlation is not None
+                else CorrelationKind.CLARIFICATION.value
+            ),
             "status": self.outcome.value,
         }
         if self.correlation is not None:
@@ -171,8 +176,13 @@ class ClarificationRepository:
         source_turn_id: str,
         question: str,
         expected_slots: tuple[str, ...] = ("subject",),
+        kind: CorrelationKind = CorrelationKind.CLARIFICATION,
+        topic_id: str | None = None,
     ) -> ClarificationCorrelation:
         await self.init()
+        topic_scope = CONTROL_SCOPE if kind is CorrelationKind.CLARIFICATION else topic_id
+        if not topic_scope:
+            raise ValueError("research offer correlation requires topic_id")
         now = _ensure_utc(self.clock())
         correlation_id = secrets.token_urlsafe(24)
         expires_at = now + self.ttl
@@ -185,7 +195,7 @@ class ClarificationRepository:
                 FROM routing_correlations
                 WHERE session_id=? AND topic_scope=? AND kind=? AND status='open'
                 """,
-                (session_id, CONTROL_SCOPE, CorrelationKind.CLARIFICATION.value),
+                (session_id, topic_scope, kind.value),
             )
             for old_id, old_version, old_expires_at in rows:
                 old_expired = _parse_datetime(old_expires_at) <= now
@@ -228,13 +238,14 @@ class ClarificationRepository:
                     source_turn_id, expected_slots_json, question, status,
                     version, created_at, expires_at, updated_at
                 )
-                VALUES (?, ?, ?, ?, NULL, ?, ?, ?, 'open', 1, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'open', 1, ?, ?, ?)
                 """,
                 (
                     correlation_id,
-                    CorrelationKind.CLARIFICATION.value,
+                    kind.value,
                     session_id,
-                    CONTROL_SCOPE,
+                    topic_scope,
+                    topic_id,
                     source_turn_id,
                     json.dumps(expected_slots, ensure_ascii=False),
                     question,
@@ -258,7 +269,13 @@ class ClarificationRepository:
             raise RuntimeError("created clarification correlation disappeared")
         return correlation
 
-    async def consume(self, correlation_id: str, *, session_id: str) -> ConsumeResult:
+    async def consume(
+        self,
+        correlation_id: str,
+        *,
+        session_id: str,
+        topic_id: str | None = None,
+    ) -> ConsumeResult:
         await self.init()
         now = _ensure_utc(self.clock())
         async with aiosqlite.connect(self.workspace.db_path) as db:
@@ -269,7 +286,12 @@ class ClarificationRepository:
                 await db.rollback()
                 return ConsumeResult(ConsumeOutcome.NOT_FOUND, None)
             correlation = _from_row(row)
-            if correlation.session_id != session_id or correlation.topic_scope != CONTROL_SCOPE:
+            owner_mismatch = correlation.session_id != session_id
+            if correlation.kind is CorrelationKind.CLARIFICATION:
+                owner_mismatch = owner_mismatch or correlation.topic_scope != CONTROL_SCOPE
+            else:
+                owner_mismatch = owner_mismatch or correlation.topic_id != topic_id
+            if owner_mismatch:
                 await db.rollback()
                 return ConsumeResult(ConsumeOutcome.OWNER_MISMATCH, None)
             if correlation.status is CorrelationStatus.CONSUMED:
@@ -396,8 +418,35 @@ class ClarificationService:
             question=question,
         )
 
-    async def consume(self, correlation_id: str, *, session_id: str) -> ConsumeResult:
-        return await self.repository.consume(correlation_id, session_id=session_id)
+    async def open_research_offer(
+        self,
+        *,
+        session_id: str,
+        topic_id: str,
+        source_turn_id: str,
+        question: str,
+    ) -> ClarificationCorrelation:
+        return await self.repository.open(
+            session_id=session_id,
+            source_turn_id=source_turn_id,
+            question=question,
+            expected_slots=("research_confirmation",),
+            kind=CorrelationKind.RESEARCH_OFFER,
+            topic_id=topic_id,
+        )
+
+    async def consume(
+        self,
+        correlation_id: str,
+        *,
+        session_id: str,
+        topic_id: str | None = None,
+    ) -> ConsumeResult:
+        return await self.repository.consume(
+            correlation_id,
+            session_id=session_id,
+            topic_id=topic_id,
+        )
 
 
 def build_clarification_service() -> ClarificationService:

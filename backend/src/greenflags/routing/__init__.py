@@ -9,6 +9,7 @@ from greenflags.routing.correlations import (
     ConsumeOutcome,
     CorrelationStatus,
 )
+from greenflags.routing.memory import TopicMemoryService, TopicResolutionStatus
 from greenflags.routing.models import (
     MemoryAssessment,
     MemoryState,
@@ -22,6 +23,11 @@ from greenflags.routing.models import (
     TurnClassification,
 )
 from greenflags.routing.policy import RoutingPolicy
+from greenflags.routing.scope_transitions import (
+    ScopeTransitionRepository,
+    ScopeTransitionService,
+    TransitionStatus,
+)
 from greenflags.routing.supervisor import (
     LiteLLMNoToolsBackend,
     NoToolsClassifierBackend,
@@ -48,9 +54,14 @@ __all__ = [
     "RoutingAction",
     "RoutingPolicy",
     "SemanticIntent",
+    "ScopeTransitionRepository",
+    "ScopeTransitionService",
     "TopicRelation",
+    "TopicMemoryService",
+    "TopicResolutionStatus",
     "TurnClassification",
     "TurnDispatch",
     "TurnSupervisor",
+    "TransitionStatus",
     "build_default_supervisor",
 ]
