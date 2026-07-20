@@ -82,7 +82,8 @@ uv run python -m greenflags ask \
 Exit criteria:
 
 - A Markdown report is written to `data/reports/jp-visa-e2e.md`.
-- The trace includes `clarifier` when `--clarify` is used.
+- With `--clarify`, the CLI runs `clarifier_node` as a pre-graph pass; the
+  research graph itself still starts at `planner` (no in-graph `clarifier` node).
 - The search trace reports non-zero `comments` when XHS auth/session is valid
   and searched posts have accessible comments.
 - The trace includes `web_searcher` when the planner decides web evidence is
@@ -118,6 +119,18 @@ Exit criteria:
 - Web search results appear as `Web: ... results, ... documents` when WebRAG is
   used.
 - The final report renders in the UI.
+
+### Routing SSE matrix (no crawl side effects)
+
+Also exercise these chat turns before a full research run:
+
+| Prompt | Expect |
+|---|---|
+| `请告诉我怎么使用green flag` | `turn_ack` → `turn_classified(product_help)` → `route_decision(introduce_product)` → `chat_reply` → `[DONE]`; no planner/searcher |
+| `帮我避雷一下` (underspecified) | clarification / correlation; no planner/searcher |
+| Follow-up inside an existing topic with enough memory (e.g. `那押金呢？`) | answer-from-memory or offer; no crawler/auth when memory is sufficient |
+| Bare `继续` without a matching research-offer correlation | clarify/offer again; never crawl |
+| Explicit new subject while a topic is active | `start_new_session` / scope transition; research only after the post-scope decision |
 
 ## Notes
 

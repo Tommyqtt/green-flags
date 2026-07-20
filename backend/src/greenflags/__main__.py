@@ -407,7 +407,7 @@ async def _ask(
             raise click.ClickException(
                 f"research dispatch is {claim.dispatch.status.value}; refusing duplicate execution"
             )
-        graph = build_graph(research_command, include_clarifier=not clarify)
+        graph = build_graph(research_command)
 
         initial_state = _initial_state(
             query=query_for_run,

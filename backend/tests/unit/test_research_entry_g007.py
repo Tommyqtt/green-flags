@@ -392,6 +392,13 @@ async def test_graph_requires_sealed_command_and_uses_research_run_thread(tmp_pa
     command = await ResearchEntryFacade(repository).prepare_chat(grant)
     graph = build_graph(command)
     assert graph is not None
+    graph_view = graph.get_graph()
+    assert "clarifier" not in graph_view.nodes
+    assert "planner" in graph_view.nodes
+    assert any(
+        edge.source == "__start__" and edge.target == "planner"
+        for edge in graph_view.edges
+    )
     assert graph_invoke_config(command) == {
         "configurable": {"thread_id": f"research:{command.run_id}"}
     }
@@ -449,9 +456,8 @@ async def test_api_exception_after_single_claim_marks_uncertain_and_retry_never_
                 yield None
             raise RuntimeError("graph interrupted after claim")
 
-    def fake_build_graph(_command, *, include_clarifier: bool):
+    def fake_build_graph(_command):
         nonlocal graph_entries
-        assert include_clarifier is False
         graph_entries += 1
         return FailingGraph()
 
@@ -522,12 +528,16 @@ def test_api_cli_eval_source_use_their_facade_entrypoints() -> None:
     assert "explicit_grant_factory.issue" in cli_source
     assert 'caller="cli"' in cli_source
     assert "research_facade.prepare_explicit" in cli_source
-    assert "build_graph(research_command" in cli_source
+    assert "build_graph(research_command)" in cli_source
     assert "explicit_grant_factory.issue" in eval_source
     assert 'caller="eval"' in eval_source
     assert "research_facade.prepare_explicit" in eval_source
     assert "build_graph(research_command)" in eval_source
-    assert "build_graph(research_command, include_clarifier=False)" in chat_source
+    assert "build_graph(research_command)" in chat_source
+    assert "include_clarifier" not in chat_source
+    assert "include_clarifier" not in cli_source
+    assert "include_clarifier" not in eval_source
+    assert '"clarifier"' not in chat_source
     assert chat_source.rindex("_complete_workspace_run(") < chat_source.rindex(
         "mark_completed(research_command)"
     )

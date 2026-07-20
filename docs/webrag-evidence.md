@@ -116,7 +116,9 @@ pages as official sources.
 The live graph now includes a generic web-search lane:
 
 ```text
-clarifier -> planner -> searcher -> web_searcher -> filter -> embedder -> synthesizer -> reflector
+planner -> searcher -> web_searcher -> filter -> embedder -> synthesizer -> reflector
+(historical note: an in-graph clarifier entry existed before the routing cleanup;
+chat/API research graphs now enter at planner only)
 ```
 
 The `web_searcher` node reads `SearchPlan.web_queries`, searches the public web

@@ -2,11 +2,11 @@
 LangGraph DAG definition.
 
 Default topology:
-    clarifier → planner → searcher → web_searcher → filter → embedder → synthesizer → reflector
-                                                                                         │
-                ◄────────────────────────────────────────────────────────────────────────┘ (if should_loop)
-                                                                                         │
-                                                                                        END
+    planner → searcher → web_searcher → filter → embedder → synthesizer → reflector
+       ▲                                                                     │
+       └─────────────────────────────────────────────────────────────────────┘ (if should_loop)
+                                                                             │
+                                                                            END
 """
 
 from __future__ import annotations
@@ -14,7 +14,6 @@ from __future__ import annotations
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, StateGraph
 
-from greenflags.agents.clarifier import clarifier_node
 from greenflags.agents.embedder import embedder_node
 from greenflags.agents.filter import filter_node
 from greenflags.agents.planner import planner_node
@@ -42,15 +41,11 @@ def _route_after_reflector(state: GraphState) -> str:
 
 def build_graph(
     command: AuthorizedResearchCommand,
-    *,
-    include_clarifier: bool = True,
 ) -> StateGraph:
-    """Build and compile the LangGraph application."""
+    """Build the sealed research-only graph with planner as its sole entry."""
     require_authorized_command(command)
     graph = StateGraph(GraphState)
 
-    if include_clarifier:
-        graph.add_node("clarifier", clarifier_node)
     graph.add_node("planner", planner_node)
     graph.add_node("searcher", searcher_node)
     graph.add_node("web_searcher", web_searcher_node)
@@ -59,11 +54,7 @@ def build_graph(
     graph.add_node("synthesizer", synthesizer_node)
     graph.add_node("reflector", reflector_node)
 
-    if include_clarifier:
-        graph.set_entry_point("clarifier")
-        graph.add_edge("clarifier", "planner")
-    else:
-        graph.set_entry_point("planner")
+    graph.set_entry_point("planner")
     graph.add_edge("planner", "searcher")
     graph.add_edge("searcher", "web_searcher")
     graph.add_edge("web_searcher", "filter")

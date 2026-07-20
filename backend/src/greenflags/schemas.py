@@ -208,12 +208,14 @@ class ReflectionDecision(BaseModel):
 
 
 class ChatTurnIntent(StrEnum):
+    """Labels for the post-authorization research contract only.
+
+    Classification/authorization use `SemanticIntent` / `RoutingAction` in
+    `greenflags.routing`. These values are mapped after `run_research` is decided.
+    """
+
     NEW_RESEARCH_TOPIC = "new_research_topic"
-    FOLLOW_UP_REFINEMENT = "follow_up_refinement"
     EVIDENCE_EXPANSION = "evidence_expansion"
-    REPORT_TRANSFORM_OR_QA = "report_transform_or_qa"
-    CHITCHAT = "chitchat"
-    UNSUPPORTED = "unsupported"
 
 
 class ApprovalDecision(StrEnum):

@@ -772,7 +772,7 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
             yield await finalize_stream("dispatch_rejected")
             return
         dispatch_claimed = True
-        graph = build_graph(research_command, include_clarifier=False)
+        graph = build_graph(research_command)
         initial_state = {
             "user_query": query,
             "session_id": session_id,
@@ -815,13 +815,12 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
             if kind == "on_chain_start":
                 node = event.get("name", "")
                 if node in (
-                    "clarifier",
                     "planner",
                     "searcher",
-                        "web_searcher",
-                        "filter",
-                        "embedder",
-                        "synthesizer",
+                    "web_searcher",
+                    "filter",
+                    "embedder",
+                    "synthesizer",
                     "reflector",
                 ):
                     yield sse(
