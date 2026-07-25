@@ -12,7 +12,7 @@ from typing import Any
 from greenflags.storage.research_workspace import ResearchWorkspaceStore
 
 TURN_FINGERPRINT_SCHEMA = "turn-fp-v1"
-_ALLOWED_PLATFORMS = frozenset({"xhs", "zhihu"})
+_ALLOWED_PLATFORMS = frozenset({"xhs", "zhihu", "tieba", "weibo"})
 
 
 @dataclass(frozen=True)

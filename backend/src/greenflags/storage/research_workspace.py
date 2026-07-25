@@ -7,19 +7,22 @@ evidence excerpts. Full crawled text is not stored by default.
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import random
 import sqlite3
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 import aiosqlite
 import structlog
 
+from greenflags.auth_readiness import PlatformAuthProbe, probe_cache_key, probe_cache_mono_keys
 from greenflags.config import get_settings
 from greenflags.schemas import (
     EvidenceChunk,
@@ -31,6 +34,7 @@ from greenflags.schemas import (
 )
 
 logger = structlog.get_logger(__name__)
+T = TypeVar("T")
 
 CONTROL_TOPIC_INTENT = "__control__"
 
@@ -54,12 +58,25 @@ class WorkspaceConfigurationError(RuntimeError):
     """Configured workspace selection or schema is unsafe to use."""
 
 
+class WorkspaceBusyError(RuntimeError):
+    """A workspace write could not acquire SQLite's immediate transaction lock."""
+
+
 @dataclass(frozen=True)
 class WorkspaceDiagnostic:
     path: Path
     schema: str
     session_count: int
     foreign_key_violations: tuple[tuple[object, ...], ...]
+
+
+@dataclass(frozen=True)
+class AuthRecoveryAttemptClaim:
+    logical_query_key: str
+    attempt: int
+    canonical_original_prompt: str
+    allowed: bool
+    error_code: str | None = None
 
 
 _WORKSPACE_TABLES = {"sessions", "topics", "messages", "runs", "evidence_items"}
@@ -230,6 +247,7 @@ class ResearchWorkspaceStore:
         """Open a workspace connection with FK enforcement enabled."""
 
         async with aiosqlite.connect(self.db_path) as db:
+            await db.execute("PRAGMA busy_timeout=5000")
             await db.execute("PRAGMA foreign_keys=ON")
             yield db
 
@@ -319,6 +337,30 @@ class ResearchWorkspaceStore:
                     ON runs(topic_id, created_at);
                 CREATE INDEX IF NOT EXISTS idx_evidence_topic_observed
                     ON evidence_items(topic_id, observed_at);
+
+                CREATE TABLE IF NOT EXISTS platform_auth_probes (
+                    platform TEXT NOT NULL,
+                    fingerprint TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    credential_source TEXT NOT NULL,
+                    probed_at_mono REAL NOT NULL,
+                    probed_at_utc TEXT NOT NULL,
+                    PRIMARY KEY (platform, fingerprint)
+                );
+
+                CREATE TABLE IF NOT EXISTS auth_recovery_attempts (
+                    logical_query_key TEXT PRIMARY KEY,
+                    attempt INTEGER NOT NULL,
+                    session_id TEXT,
+                    topic_id TEXT,
+                    prompt_hash TEXT,
+                    canonical_original_prompt TEXT NOT NULL,
+                    updated_at_utc TEXT,
+                    expires_at_utc TEXT
+                );
+
+                CREATE INDEX IF NOT EXISTS idx_auth_recovery_session_topic
+                    ON auth_recovery_attempts(session_id, topic_id, updated_at_utc);
                 """
             )
             violations = await db.execute_fetchall("PRAGMA foreign_key_check")
@@ -327,6 +369,352 @@ class ResearchWorkspaceStore:
                     f"workspace foreign_key_check failed: {len(violations)} violation(s)"
                 )
             await db.commit()
+
+    async def _immediate_write(
+        self,
+        operation: Callable[[aiosqlite.Connection], Awaitable[T]],
+    ) -> T:
+        for attempt in range(3):
+            try:
+                async with self.connect() as db:
+                    await db.execute("BEGIN IMMEDIATE")
+                    try:
+                        result = await operation(db)
+                    except Exception:
+                        await db.rollback()
+                        raise
+                    await db.commit()
+                    return result
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
+                    raise
+                if attempt == 2:
+                    raise WorkspaceBusyError("workspace database is busy") from exc
+                await asyncio.sleep(random.uniform(0.05, 0.2))
+        raise AssertionError("unreachable")
+
+    async def get_platform_auth_probe(
+        self, *, platform: str, fingerprint: str
+    ) -> PlatformAuthProbe | None:
+        await self.init()
+        for attempt in range(3):
+            try:
+                async with self.connect() as db:
+                    rows = list(
+                        await db.execute_fetchall(
+                            """
+                            SELECT platform, fingerprint, status, credential_source,
+                                probed_at_mono, probed_at_utc
+                            FROM platform_auth_probes
+                            WHERE platform=? AND fingerprint=?
+                            """,
+                            (platform, fingerprint),
+                        )
+                    )
+                break
+            except sqlite3.OperationalError as exc:
+                if "locked" not in str(exc).lower() and "busy" not in str(exc).lower():
+                    raise
+                if attempt == 2:
+                    raise WorkspaceBusyError("workspace database is busy") from exc
+                await asyncio.sleep(random.uniform(0.05, 0.2))
+        if not rows:
+            return None
+        return PlatformAuthProbe(*rows[0])
+
+    async def save_platform_auth_probe(self, probe: PlatformAuthProbe) -> None:
+        """Persist a non-secret active-probe result."""
+
+        await self.init()
+
+        async def write(db: aiosqlite.Connection) -> None:
+            await db.execute(
+                """
+                INSERT INTO platform_auth_probes(
+                    platform, fingerprint, status, credential_source, probed_at_mono, probed_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(platform, fingerprint) DO UPDATE SET
+                    status=excluded.status,
+                    credential_source=excluded.credential_source,
+                    probed_at_mono=excluded.probed_at_mono,
+                    probed_at_utc=excluded.probed_at_utc
+                """,
+                (
+                    probe.platform,
+                    probe.fingerprint,
+                    probe.status,
+                    probe.credential_source,
+                    probe.probed_at_mono,
+                    probe.probed_at_utc,
+                ),
+            )
+
+        await self._immediate_write(write)
+        probe_cache_mono_keys.add(probe_cache_key(probe.platform, probe.fingerprint))
+
+    async def delete_platform_auth_probe(self, *, platform: str, fingerprint: str) -> None:
+        await self.init()
+
+        async def delete(db: aiosqlite.Connection) -> None:
+            await db.execute(
+                "DELETE FROM platform_auth_probes WHERE platform=? AND fingerprint=?",
+                (platform, fingerprint),
+            )
+
+        await self._immediate_write(delete)
+        probe_cache_mono_keys.discard(probe_cache_key(platform, fingerprint))
+
+    async def invalidate_platform_auth_probes(self, *, platform: str) -> None:
+        """Discard every cached readiness result for a platform."""
+
+        await self.init()
+
+        async def delete(db: aiosqlite.Connection) -> None:
+            await db.execute("DELETE FROM platform_auth_probes WHERE platform=?", (platform,))
+
+        await self._immediate_write(delete)
+        probe_cache_mono_keys.difference_update(
+            key for key in probe_cache_mono_keys if key[0] == platform
+        )
+
+    @staticmethod
+    def logical_query_key(*, session_id: str, topic_id: str, canonical_original_prompt: str) -> str:
+        raw = "\0".join((session_id, topic_id, canonical_original_prompt))
+        return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+    async def seed_auth_recovery_anchor(
+        self,
+        *,
+        session_id: str,
+        topic_id: str,
+        canonical_original_prompt: str,
+    ) -> str:
+        """Persist the first auth_required prompt for later recovery claims."""
+
+        await self.init()
+        key = self.logical_query_key(
+            session_id=session_id,
+            topic_id=topic_id,
+            canonical_original_prompt=canonical_original_prompt,
+        )
+        prompt_hash = hashlib.sha256(canonical_original_prompt.encode("utf-8")).hexdigest()
+        now = datetime.now(tz=UTC)
+        expires_at = now + timedelta(hours=get_settings().auth_recovery_attempt_ttl_hours)
+
+        async def seed(db: aiosqlite.Connection) -> str:
+            rows = list(
+                await db.execute_fetchall(
+                    """
+                    SELECT canonical_original_prompt, updated_at_utc, expires_at_utc
+                    FROM auth_recovery_attempts WHERE logical_query_key=?
+                    """,
+                    (key,),
+                )
+            )
+            if rows:
+                stored_prompt, updated_at_raw, expires_at_raw = rows[0]
+                if self._auth_recovery_row_is_fresh(
+                    updated_at_raw=updated_at_raw,
+                    expires_at_raw=expires_at_raw,
+                    now=now,
+                ):
+                    return str(stored_prompt)
+                await db.execute(
+                    "DELETE FROM auth_recovery_attempts WHERE logical_query_key=?", (key,)
+                )
+            await db.execute(
+                """
+                INSERT INTO auth_recovery_attempts(
+                    logical_query_key, attempt, session_id, topic_id, prompt_hash,
+                    canonical_original_prompt, updated_at_utc, expires_at_utc
+                ) VALUES (?, 0, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    key,
+                    session_id,
+                    topic_id,
+                    prompt_hash,
+                    canonical_original_prompt,
+                    now.isoformat(),
+                    expires_at.isoformat(),
+                ),
+            )
+            return canonical_original_prompt
+
+        return await self._immediate_write(seed)
+
+    async def resolve_auth_recovery_prompt(
+        self,
+        *,
+        session_id: str,
+        topic_id: str,
+    ) -> str | None:
+        """Return the anchored original prompt for an open recovery chain."""
+
+        await self.init()
+
+        async with self.connect() as db:
+            row = await self._latest_auth_recovery_row(db, session_id=session_id, topic_id=topic_id)
+            if row is None:
+                return None
+            return str(row["canonical_original_prompt"])
+
+    async def _latest_auth_recovery_row(
+        self,
+        db: aiosqlite.Connection,
+        *,
+        session_id: str,
+        topic_id: str,
+    ) -> dict[str, Any] | None:
+        rows = list(
+            await db.execute_fetchall(
+                """
+                SELECT logical_query_key, attempt, canonical_original_prompt,
+                    updated_at_utc, expires_at_utc
+                FROM auth_recovery_attempts
+                WHERE session_id=? AND topic_id=?
+                ORDER BY updated_at_utc DESC
+                LIMIT 1
+                """,
+                (session_id, topic_id),
+            )
+        )
+        if not rows:
+            return None
+        key, attempt, prompt, updated_at_raw, expires_at_raw = rows[0]
+        now = datetime.now(tz=UTC)
+        if not self._auth_recovery_row_is_fresh(
+            updated_at_raw=updated_at_raw,
+            expires_at_raw=expires_at_raw,
+            now=now,
+        ):
+            return None
+        return {
+            "logical_query_key": str(key),
+            "attempt": int(attempt),
+            "canonical_original_prompt": str(prompt),
+        }
+
+    @staticmethod
+    def _auth_recovery_row_is_fresh(
+        *,
+        updated_at_raw: object,
+        expires_at_raw: object,
+        now: datetime,
+    ) -> bool:
+        try:
+            updated_at = datetime.fromisoformat(str(updated_at_raw))
+            if updated_at.tzinfo is None:
+                return False
+            age = now - updated_at.astimezone(UTC)
+            if age.total_seconds() < 0 or age > timedelta(
+                hours=get_settings().auth_recovery_attempt_ttl_hours
+            ):
+                return False
+            if expires_at_raw:
+                expires_at = datetime.fromisoformat(str(expires_at_raw))
+                if expires_at.tzinfo is None or now > expires_at.astimezone(UTC):
+                    return False
+        except (TypeError, ValueError):
+            return False
+        return True
+
+    async def claim_auth_recovery_attempt(
+        self,
+        *,
+        session_id: str,
+        topic_id: str,
+        canonical_original_prompt: str,
+    ) -> AuthRecoveryAttemptClaim:
+        """Atomically claim one of at most two post-auth automatic retries."""
+
+        await self.init()
+        anchored = await self.resolve_auth_recovery_prompt(
+            session_id=session_id, topic_id=topic_id
+        )
+        prompt = anchored or canonical_original_prompt
+        key = self.logical_query_key(
+            session_id=session_id,
+            topic_id=topic_id,
+            canonical_original_prompt=prompt,
+        )
+        prompt_hash = hashlib.sha256(prompt.encode("utf-8")).hexdigest()
+        now = datetime.now(tz=UTC)
+        expires_at = now + timedelta(hours=get_settings().auth_recovery_attempt_ttl_hours)
+
+        async def claim(db: aiosqlite.Connection) -> AuthRecoveryAttemptClaim:
+            rows = list(
+                await db.execute_fetchall(
+                    """
+                    SELECT attempt, canonical_original_prompt, updated_at_utc, expires_at_utc
+                    FROM auth_recovery_attempts WHERE logical_query_key=?
+                    """,
+                    (key,),
+                )
+            )
+            if rows:
+                attempt, stored_prompt, updated_at_raw, expires_at_raw = rows[0]
+                if not self._auth_recovery_row_is_fresh(
+                    updated_at_raw=updated_at_raw,
+                    expires_at_raw=expires_at_raw,
+                    now=now,
+                ):
+                    await db.execute(
+                        "DELETE FROM auth_recovery_attempts WHERE logical_query_key=?", (key,)
+                    )
+                    rows = []
+                else:
+                    stored_attempt = int(attempt)
+                    # attempt 0 = anchored at auth_required; 1/2 = automatic re-dispatches
+                    if stored_attempt >= 2:
+                        return AuthRecoveryAttemptClaim(
+                            logical_query_key=key,
+                            attempt=stored_attempt,
+                            canonical_original_prompt=str(stored_prompt),
+                            allowed=False,
+                            error_code="auth_retry_exhausted",
+                        )
+                    next_attempt = stored_attempt + 1
+                    await db.execute(
+                        """
+                        UPDATE auth_recovery_attempts
+                        SET attempt=?, updated_at_utc=?, expires_at_utc=?
+                        WHERE logical_query_key=?
+                        """,
+                        (next_attempt, now.isoformat(), expires_at.isoformat(), key),
+                    )
+                    return AuthRecoveryAttemptClaim(
+                        logical_query_key=key,
+                        attempt=next_attempt,
+                        canonical_original_prompt=str(stored_prompt),
+                        allowed=True,
+                    )
+            await db.execute(
+                """
+                INSERT INTO auth_recovery_attempts(
+                    logical_query_key, attempt, session_id, topic_id, prompt_hash,
+                    canonical_original_prompt, updated_at_utc, expires_at_utc
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    key,
+                    1,
+                    session_id,
+                    topic_id,
+                    prompt_hash,
+                    prompt,
+                    now.isoformat(),
+                    expires_at.isoformat(),
+                ),
+            )
+            return AuthRecoveryAttemptClaim(
+                logical_query_key=key,
+                attempt=1,
+                canonical_original_prompt=prompt,
+                allowed=True,
+            )
+
+        return await self._immediate_write(claim)
 
     @staticmethod
     async def _require_topic_owner(

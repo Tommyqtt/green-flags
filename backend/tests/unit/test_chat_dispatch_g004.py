@@ -167,7 +167,7 @@ async def test_non_research_dispatch_has_zero_research_side_effects(
     )
     monkeypatch.setattr(
         chat,
-        "check_platform_auth",
+        "check_platform_readiness",
         lambda *args, **kwargs: forbidden_async("auth", *args, **kwargs),
     )
     monkeypatch.setattr(

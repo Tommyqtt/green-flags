@@ -1,6 +1,9 @@
 """Unit tests for the MediaCrawler adapter."""
 
+import asyncio
+import hashlib
 import json
+import stat
 
 import pytest
 
@@ -10,6 +13,8 @@ from media_crawler_mcp.adapters.mediacrawler_adapter import (
     _sanitize_post,
     get_adapter,
 )
+from media_crawler_mcp.auth_session_export import SessionExportError, export_session_cookie
+from media_crawler_mcp.errors import AdapterError, AuthRejectedError
 
 
 def test_user_id_hashing():
@@ -705,6 +710,7 @@ def test_platform_status_wired_no_auth(monkeypatch, tmp_path):
     import media_crawler_mcp.adapters.mediacrawler_adapter as mod
 
     monkeypatch.setattr(mod, "_MC_PATH", tmp_path)
+    monkeypatch.setattr(mod, "_AUTH_SESSION_DIR", tmp_path / "data" / "auth")
     monkeypatch.delenv("MEDIACRAWLER_XHS_COOKIE", raising=False)
     adapter = get_adapter()
     assert adapter.platform_status("xhs") == "unavailable"
@@ -789,18 +795,21 @@ async def test_export_browser_auth_cookie_uses_client_header(monkeypatch, tmp_pa
     client_attr = mod._PLATFORM_CLIENT_ATTRS[platform]
     auth_dir = tmp_path / "data" / "auth"
     monkeypatch.setattr(mod, "_AUTH_SESSION_DIR", auth_dir)
+    monkeypatch.setattr(mod, "_REPO_ROOT", tmp_path)
 
     fake_client = type("Client", (), {"headers": {"Cookie": f"{platform}=live"}})()
     fake_crawler = type("Crawler", (), {client_attr: fake_client, "browser_context": None})()
 
     exported = await mod._export_browser_auth_cookie(fake_crawler, platform)
 
-    assert exported == f"{platform}=live"
+    assert exported.final_path.read_text(encoding="utf-8") == f"{platform}=live"
     assert (auth_dir / f"{platform}_session.cookie").read_text(encoding="utf-8") == f"{platform}=live"
+    exported.commit()
 
 
 def test_configure_xhs_prefers_session_export(monkeypatch, tmp_path):
     import config as mc_config
+
     import media_crawler_mcp.adapters.mediacrawler_adapter as mod
 
     auth_dir = tmp_path / "data" / "auth"
@@ -824,6 +833,7 @@ def test_configure_xhs_prefers_session_export(monkeypatch, tmp_path):
 ])
 def test_configure_platform_prefers_session_export(monkeypatch, tmp_path, platform, configure_fn, env_var):
     import config as mc_config
+
     import media_crawler_mcp.adapters.mediacrawler_adapter as mod
 
     auth_dir = tmp_path / "data" / "auth"
@@ -880,38 +890,21 @@ async def test_check_auth_configured_only_does_not_probe(monkeypatch, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_login_qrcode_skips_probe_when_login_succeeds(monkeypatch, tmp_path):
+async def test_login_qrcode_validates_and_commits_export(monkeypatch, tmp_path):
     import media_crawler_mcp.adapters.mediacrawler_adapter as mod
 
     calls: list[str] = []
 
-    async def fake_login(platform):
-        calls.append(f"login:{platform}")
-        return True
+    class FakeExport:
+        def commit(self):
+            calls.append("commit")
 
-    async def fail_probe(platform):
-        calls.append(f"probe:{platform}")
-        raise AssertionError("probe should not run after successful QR login")
-
-    monkeypatch.setattr(mod, "_MC_PATH", tmp_path)
-    monkeypatch.setattr(mod, "_login_platform_qrcode_unlocked", fake_login)
-    monkeypatch.setattr(mod, "_probe_platform_session_unlocked", fail_probe)
-
-    result = await get_adapter().login_qrcode("weibo")
-
-    assert result["status"] == "authenticated"
-    assert calls == ["login:weibo"]
-
-
-@pytest.mark.asyncio
-async def test_login_qrcode_probes_when_login_does_not_complete(monkeypatch, tmp_path):
-    import media_crawler_mcp.adapters.mediacrawler_adapter as mod
-
-    calls: list[str] = []
+        def rollback(self):
+            calls.append("rollback")
 
     async def fake_login(platform):
         calls.append(f"login:{platform}")
-        return False
+        return FakeExport()
 
     async def fake_probe(platform):
         calls.append(f"probe:{platform}")
@@ -924,4 +917,226 @@ async def test_login_qrcode_probes_when_login_does_not_complete(monkeypatch, tmp
     result = await get_adapter().login_qrcode("weibo")
 
     assert result["status"] == "authenticated"
-    assert calls == ["login:weibo", "probe:weibo"]
+    assert calls == ["login:weibo", "probe:weibo", "commit"]
+
+
+@pytest.mark.asyncio
+async def test_login_qrcode_rejects_missing_export(monkeypatch, tmp_path):
+    import media_crawler_mcp.adapters.mediacrawler_adapter as mod
+
+    calls: list[str] = []
+
+    async def fake_login(platform):
+        calls.append(f"login:{platform}")
+        return None
+
+    monkeypatch.setattr(mod, "_MC_PATH", tmp_path)
+    monkeypatch.setattr(mod, "_login_platform_qrcode_unlocked", fake_login)
+
+    result = await get_adapter().login_qrcode("weibo")
+
+    assert result["status"] == "expired"
+    assert calls == ["login:weibo"]
+
+
+def test_platform_status_prefers_exported_session_over_environment(monkeypatch, tmp_path):
+    import media_crawler_mcp.adapters.mediacrawler_adapter as mod
+
+    auth_dir = tmp_path / "data" / "auth"
+    auth_dir.mkdir(parents=True)
+    (auth_dir / "xhs_session.cookie").write_text("fresh-session", encoding="utf-8")
+    monkeypatch.setattr(mod, "_MC_PATH", tmp_path)
+    monkeypatch.setattr(mod, "_AUTH_SESSION_DIR", auth_dir)
+    monkeypatch.setenv("MEDIACRAWLER_XHS_COOKIE", "stale-environment-cookie")
+
+    assert get_adapter().platform_status("xhs") == "ok"
+    assert mod._effective_auth_cookie("xhs") == "fresh-session"
+
+
+@pytest.mark.asyncio
+async def test_check_auth_returns_busy_when_platform_lock_times_out(monkeypatch, tmp_path):
+    import media_crawler_mcp.adapters.mediacrawler_adapter as mod
+
+    lock = asyncio.Lock()
+    await lock.acquire()
+    monkeypatch.setattr(mod, "_MC_PATH", tmp_path)
+    monkeypatch.setattr(mod, "_get_lock", lambda _platform: lock)
+    monkeypatch.setenv("AUTH_BROWSER_LOCK_TIMEOUT_SECONDS", "0.01")
+    try:
+        result = await get_adapter().check_auth("xhs", active=True)
+    finally:
+        lock.release()
+
+    assert result["status"] == "busy"
+    assert result["retryable"] is True
+
+
+@pytest.mark.asyncio
+async def test_search_auth_rejection_is_typed_not_empty(monkeypatch):
+    import media_crawler_mcp.adapters.mediacrawler_adapter as mod
+
+    async def reject(*_args, **_kwargs):
+        raise RuntimeError("401 unauthorized: please login")
+
+    monkeypatch.setattr(get_adapter(), "_raw_search_batch", reject)
+    monkeypatch.setattr(mod, "_RATE_LIMIT_DELAY", 0)
+
+    with pytest.raises(AuthRejectedError) as error:
+        await get_adapter().search_batch("xhs", ["避雷"])
+
+    assert error.value.classification == "auth_rejected"
+    assert error.value.platform == "xhs"
+
+
+@pytest.mark.asyncio
+async def test_search_upstream_failure_is_typed_not_empty(monkeypatch):
+    import media_crawler_mcp.adapters.mediacrawler_adapter as mod
+
+    async def fail(*_args, **_kwargs):
+        raise RuntimeError("upstream response was malformed")
+
+    monkeypatch.setattr(get_adapter(), "_raw_search_batch", fail)
+    monkeypatch.setattr(mod, "_RATE_LIMIT_DELAY", 0)
+
+    with pytest.raises(AdapterError) as error:
+        await get_adapter().search_batch("xhs", ["避雷"])
+
+    assert error.value.classification == "upstream"
+    assert error.value.retryable is True
+
+
+@pytest.mark.asyncio
+async def test_login_qrcode_surfaces_session_export_error_code(monkeypatch, tmp_path):
+    import media_crawler_mcp.adapters.mediacrawler_adapter as mod
+
+    async def fail_export(_platform):
+        raise SessionExportError("export_dir_unsafe", "unsafe session directory")
+
+    monkeypatch.setattr(mod, "_MC_PATH", tmp_path)
+    monkeypatch.setattr(mod, "_login_platform_qrcode_unlocked", fail_export)
+
+    result = await get_adapter().login_qrcode("xhs")
+
+    assert result["status"] == "probe_failed"
+    assert result["code"] == "export_dir_unsafe"
+
+
+def test_secure_export_happy_path_and_mode(tmp_path):
+    exported = export_session_cookie(tmp_path, "xhs", "web_session=fresh")
+
+    assert exported.final_path.read_text(encoding="utf-8") == "web_session=fresh"
+    assert stat.S_IMODE(exported.final_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE((tmp_path / "data").stat().st_mode) == 0o700
+    assert stat.S_IMODE((tmp_path / "data" / "auth").stat().st_mode) == 0o700
+    exported.commit()
+    assert not exported.backup_path.exists()
+
+
+def test_secure_export_rolls_back_to_this_transaction_backup(tmp_path):
+    auth_dir = tmp_path / "data" / "auth"
+    auth_dir.mkdir(parents=True)
+    final_path = auth_dir / "xhs_session.cookie"
+    final_path.write_text("web_session=prior", encoding="utf-8")
+
+    exported = export_session_cookie(tmp_path, "xhs", "web_session=fresh")
+    exported.rollback()
+
+    assert final_path.read_text(encoding="utf-8") == "web_session=prior"
+
+
+def test_secure_export_rejects_symlinked_auth_directory(tmp_path):
+    target = tmp_path / "target"
+    target.mkdir()
+    (tmp_path / "data").symlink_to(target, target_is_directory=True)
+
+    with pytest.raises(SessionExportError, match="trusted directory") as error:
+        export_session_cookie(tmp_path, "xhs", "web_session=fresh")
+
+    assert error.value.code == "export_dir_unsafe"
+
+
+def test_secure_export_rejects_group_writable_auth_directory(tmp_path):
+    auth_dir = tmp_path / "data" / "auth"
+    auth_dir.mkdir(parents=True)
+    auth_dir.chmod(0o770)
+
+    with pytest.raises(SessionExportError) as error:
+        export_session_cookie(tmp_path, "xhs", "web_session=fresh")
+
+    assert error.value.code == "export_dir_unsafe"
+
+
+def test_secure_export_removes_orphan_backup_without_restoring(tmp_path):
+    auth_dir = tmp_path / "data" / "auth"
+    auth_dir.mkdir(parents=True)
+    orphan = auth_dir / "xhs_session.cookie.bak"
+    orphan.write_text("web_session=old", encoding="utf-8")
+
+    exported = export_session_cookie(tmp_path, "xhs", "web_session=fresh")
+
+    assert exported.final_path.read_text(encoding="utf-8") == "web_session=fresh"
+    assert exported.backup_published is False
+    exported.rollback()
+    assert not exported.final_path.exists()
+
+
+def test_secure_export_pre_replace_failure_preserves_prior_final(monkeypatch, tmp_path):
+    import media_crawler_mcp.auth_session_export as export_mod
+
+    auth_dir = tmp_path / "data" / "auth"
+    auth_dir.mkdir(parents=True)
+    final_path = auth_dir / "xhs_session.cookie"
+    final_path.write_text("web_session=prior", encoding="utf-8")
+    real_write_temp = export_mod._write_temp
+    calls = 0
+
+    def fail_second_write(directory, prefix, data):
+        nonlocal calls
+        calls += 1
+        if calls == 2:
+            raise OSError("simulated write failure")
+        return real_write_temp(directory, prefix, data)
+
+    monkeypatch.setattr(export_mod, "_write_temp", fail_second_write)
+
+    with pytest.raises(OSError, match="simulated write failure"):
+        export_session_cookie(tmp_path, "xhs", "web_session=fresh")
+
+    assert final_path.read_text(encoding="utf-8") == "web_session=prior"
+
+
+def test_secure_export_readback_failure_restores_this_transaction_backup(
+    monkeypatch, tmp_path
+):
+    import media_crawler_mcp.auth_session_export as export_mod
+
+    auth_dir = tmp_path / "data" / "auth"
+    auth_dir.mkdir(parents=True)
+    final_path = auth_dir / "xhs_session.cookie"
+    final_path.write_text("web_session=prior", encoding="utf-8")
+    prior_hash = hashlib.sha256(b"web_session=prior").hexdigest()
+    hashes = iter(("mismatch", prior_hash))
+    monkeypatch.setattr(export_mod, "_sha256_file", lambda _path: next(hashes))
+
+    with pytest.raises(SessionExportError) as error:
+        export_session_cookie(tmp_path, "xhs", "web_session=fresh")
+
+    assert error.value.code == "export_readback_failed"
+    assert final_path.read_text(encoding="utf-8") == "web_session=prior"
+
+
+def test_secure_export_rollback_failure_is_terminal(monkeypatch, tmp_path):
+    import media_crawler_mcp.auth_session_export as export_mod
+
+    auth_dir = tmp_path / "data" / "auth"
+    auth_dir.mkdir(parents=True)
+    final_path = auth_dir / "xhs_session.cookie"
+    final_path.write_text("web_session=prior", encoding="utf-8")
+    exported = export_session_cookie(tmp_path, "xhs", "web_session=fresh")
+
+    monkeypatch.setattr(export_mod.os, "replace", lambda *_args: (_ for _ in ()).throw(OSError("rollback failed")))
+
+    with pytest.raises(SessionExportError) as error:
+        exported.rollback()
+
+    assert error.value.code == "export_rollback_failed"

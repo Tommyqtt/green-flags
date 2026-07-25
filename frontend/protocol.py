@@ -61,6 +61,7 @@ def renew_turn_after_auth(turn: dict[str, Any]) -> dict[str, Any]:
         topic_id=turn.get("topic_id"),
     )
     renewed["user_message_recorded"] = bool(turn.get("user_message_recorded"))
+    renewed["auth_recovery"] = True
     return renewed
 
 
@@ -111,6 +112,7 @@ def build_request_payload(
             "max_iterations": max_iterations,
             "deep_mode": deep_mode,
             "topic_id": turn.get("topic_id"),
+            "auth_recovery": bool(turn.get("auth_recovery")),
         },
     }
 

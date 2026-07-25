@@ -50,7 +50,7 @@ mediacrawler = [
     "sqlalchemy>=2.0.43",
     "motor>=3.3.0",
     "openpyxl>=3.1.2",
-    "xhshow>=0.1.9",
+    "xhshow==0.1.9",
 ]
 
 [project.scripts]

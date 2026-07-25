@@ -8,6 +8,7 @@ import structlog
 from fastmcp import FastMCP
 
 from media_crawler_mcp.adapters.mediacrawler_adapter import get_adapter
+from media_crawler_mcp.tools._adapter_call import invoke_adapter
 
 logger = structlog.get_logger(__name__)
 
@@ -19,7 +20,7 @@ def register_xhs_tools(mcp: FastMCP) -> None:
         keyword: str,
         limit: int = 20,
         sort: Literal["general", "latest", "hot"] = "general",
-    ) -> list[dict]:
+    ) -> list[dict] | dict:
         """Search Xiaohongshu (Little Red Book) posts.
 
         Args:
@@ -32,16 +33,20 @@ def register_xhs_tools(mcp: FastMCP) -> None:
         """
         limit = min(max(1, limit), 50)
         adapter = get_adapter()
-        posts = await adapter.search("xhs", keyword, limit=limit, sort=sort)
-        logger.info("search_xhs_done", keyword=keyword, count=len(posts))
-        return posts
+
+        async def _run() -> list[dict]:
+            posts = await adapter.search("xhs", keyword, limit=limit, sort=sort)
+            logger.info("search_xhs_done", keyword=keyword, count=len(posts))
+            return posts
+
+        return await invoke_adapter(_run)
 
     @mcp.tool()
     async def search_xhs_batch(
         keywords: list[str],
         limit: int = 20,
         sort: Literal["general", "latest", "hot"] = "general",
-    ) -> list[dict]:
+    ) -> list[dict] | dict:
         """Search Xiaohongshu for multiple keywords in one browser session.
 
         Args:
@@ -54,14 +59,19 @@ def register_xhs_tools(mcp: FastMCP) -> None:
         """
         limit = min(max(1, limit), 50)
         adapter = get_adapter()
-        posts = await adapter.search_batch(
-            "xhs",
-            keywords,
-            limit_per_keyword=limit,
-            sort=sort,
-        )
-        logger.info("search_xhs_batch_done", keywords=keywords, count=len(posts))
-        return posts
+
+        async def _run() -> list[dict]:
+            posts = await adapter.search_batch(
+                "xhs",
+                keywords,
+                limit_per_keyword=limit,
+                sort=sort,
+            )
+            logger.info("search_xhs_batch_done", keywords=keywords, count=len(posts))
+            return posts
+
+        return await invoke_adapter(_run)
+
 
     @mcp.tool()
     async def get_xhs_post_detail(post_id: str) -> dict | None:
@@ -74,4 +84,8 @@ def register_xhs_tools(mcp: FastMCP) -> None:
             Full post dict including images and complete text, or null if not found.
         """
         adapter = get_adapter()
-        return await adapter.get_post_detail("xhs", post_id)
+
+        async def _run() -> dict | None:
+            return await adapter.get_post_detail("xhs", post_id)
+
+        return await invoke_adapter(_run)

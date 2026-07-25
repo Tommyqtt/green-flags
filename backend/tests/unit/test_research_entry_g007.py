@@ -331,6 +331,34 @@ async def test_completed_dispatch_never_reclaims(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_auth_required_dispatch_is_terminal_and_never_reclaims(tmp_path: Path) -> None:
+    repository = ResearchEntryRepository(
+        ResearchWorkspaceStore(tmp_path / "workspace.sqlite3")
+    )
+    decision = await _persist_research_decision(repository)
+    grant = await ChatPolicyGrantFactory(repository).issue(
+        decision_id=decision.decision_id,
+        origin_session_id="session-1",
+        source_turn_id="turn-1",
+        selected_session_id="session-1",
+        selected_topic_id="topic-1",
+        concrete_subject="租房押金",
+        router_version=decision.router_version,
+        correlation_id=None,
+    )
+    facade = ResearchEntryFacade(repository)
+    command = await facade.prepare_chat(grant)
+    assert (await facade.claim(command)).claimed is True
+
+    await facade.mark_auth_required(command, "platform rejected credentials")
+    retry = await facade.claim(command)
+
+    assert retry.claimed is False
+    assert retry.dispatch.status is DispatchStatus.AUTH_REQUIRED
+    assert retry.dispatch.run_id == command.run_id
+
+
+@pytest.mark.asyncio
 async def test_dispatch_terminal_transition_has_one_cas_winner(tmp_path: Path) -> None:
     repository = ResearchEntryRepository(
         ResearchWorkspaceStore(tmp_path / "workspace.sqlite3")
@@ -438,7 +466,7 @@ async def test_api_exception_after_single_claim_marks_uncertain_and_retry_never_
     async def no_retrieval(*_args, **_kwargs):
         return [], [], []
 
-    async def no_auth(*_args, **_kwargs):
+    async def allow_auth(*_args, **_kwargs):
         return []
 
     async def noop():
@@ -446,7 +474,7 @@ async def test_api_exception_after_single_claim_marks_uncertain_and_retry_never_
 
     monkeypatch.setattr(chat, "get_cached_report", no_cache)
     monkeypatch.setattr(chat, "retrieve_relevant_context", no_retrieval)
-    monkeypatch.setattr(chat, "check_platform_auth", no_auth)
+    monkeypatch.setattr(chat, "check_platform_readiness", allow_auth)
     monkeypatch.setattr(chat, "close_redis", noop)
     graph_entries = 0
 

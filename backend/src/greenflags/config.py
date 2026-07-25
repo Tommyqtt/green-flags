@@ -87,8 +87,12 @@ class Settings(BaseSettings):
     max_iterations: int = 2
     default_platforms: str = "xhs,zhihu"
     cache_ttl_seconds: int = 86_400  # 24 hours
+    # True actively validates every requested platform before a chat research run.
     chat_auth_active_preflight: bool = False
     auth_probe_timeout_seconds: float = 75.0
+    auth_probe_cache_ttl_seconds: int = 1800
+    auth_browser_lock_timeout_seconds: float = 120.0
+    auth_recovery_attempt_ttl_hours: int = 24
 
     # ── Local research workspace ──────────────────────────────────────────────
     workspace_db_path: str = Field(default="", alias="WORKSPACE_DB_PATH")

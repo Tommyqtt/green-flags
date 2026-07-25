@@ -74,6 +74,9 @@ class MCPClient:
                 "MEDIACRAWLER_ZHIHU_COOKIE": settings.mediacrawler_zhihu_cookie,
                 "MEDIACRAWLER_TIEBA_COOKIE": settings.mediacrawler_tieba_cookie,
                 "MEDIACRAWLER_WEIBO_COOKIE": settings.mediacrawler_weibo_cookie,
+                "AUTH_BROWSER_LOCK_TIMEOUT_SECONDS": str(
+                    settings.auth_browser_lock_timeout_seconds
+                ),
             },
         )
         self._transport_cm = stdio_client(params)

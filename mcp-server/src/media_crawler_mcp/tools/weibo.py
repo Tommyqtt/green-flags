@@ -8,6 +8,7 @@ import structlog
 from fastmcp import FastMCP
 
 from media_crawler_mcp.adapters.mediacrawler_adapter import get_adapter
+from media_crawler_mcp.tools._adapter_call import invoke_adapter
 
 logger = structlog.get_logger(__name__)
 
@@ -19,7 +20,7 @@ def register_weibo_tools(mcp: FastMCP) -> None:
         keyword: str,
         limit: int = 20,
         search_type: Literal["default", "real_time", "popular", "video"] = "default",
-    ) -> list[dict]:
+    ) -> list[dict] | dict:
         """Search Weibo posts.
 
         Args:
@@ -32,16 +33,22 @@ def register_weibo_tools(mcp: FastMCP) -> None:
         """
         limit = min(max(1, limit), 50)
         adapter = get_adapter()
-        posts = await adapter.search("weibo", keyword, limit=limit, search_type=search_type)
-        logger.info("search_weibo_done", keyword=keyword, count=len(posts))
-        return posts
+
+        async def _run() -> list[dict]:
+            posts = await adapter.search(
+                "weibo", keyword, limit=limit, search_type=search_type
+            )
+            logger.info("search_weibo_done", keyword=keyword, count=len(posts))
+            return posts
+
+        return await invoke_adapter(_run)
 
     @mcp.tool()
     async def search_weibo_batch(
         keywords: list[str],
         limit_per_keyword: int = 20,
         search_type: Literal["default", "real_time", "popular", "video"] = "default",
-    ) -> list[dict]:
+    ) -> list[dict] | dict:
         """Search Weibo for multiple keywords in a single browser session.
 
         Args:
@@ -57,11 +64,15 @@ def register_weibo_tools(mcp: FastMCP) -> None:
             return []
         limit_per_keyword = min(max(1, limit_per_keyword), 50)
         adapter = get_adapter()
-        posts = await adapter.search_batch(
-            "weibo",
-            keywords,
-            limit_per_keyword=limit_per_keyword,
-            search_type=search_type,
-        )
-        logger.info("search_weibo_batch_done", keywords=keywords, count=len(posts))
-        return posts
+
+        async def _run() -> list[dict]:
+            posts = await adapter.search_batch(
+                "weibo",
+                keywords,
+                limit_per_keyword=limit_per_keyword,
+                search_type=search_type,
+            )
+            logger.info("search_weibo_batch_done", keywords=keywords, count=len(posts))
+            return posts
+
+        return await invoke_adapter(_run)

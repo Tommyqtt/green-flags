@@ -101,7 +101,7 @@ def test_chat_request_rejects_missing_blank_unknown_and_invalid_platforms() -> N
             "session_id": "s",
             "source_turn_id": "t",
             "query": "hi",
-            "options": {"platforms": ["weibo"]},
+            "options": {"platforms": ["bilibili"]},
         },
         {
             "session_id": "s",

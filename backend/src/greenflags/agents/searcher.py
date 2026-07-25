@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 import structlog
 
 from greenflags.agents.state import GraphState
+from greenflags.auth_errors import AdapterCallError, raise_if_adapter_error
 from greenflags.config import get_settings
 from greenflags.schemas import (
     Comment,
@@ -178,7 +179,7 @@ async def _fetch_comments_for_posts(
     # per-post get_comments loop (cache reads only; no extra browser per post).
     if platform in _BROWSER_BATCH_PLATFORMS:
         try:
-            await mcp_client.call_tool(
+            prefetch_result = await mcp_client.call_tool(
                 "prefetch_comments",
                 {
                     "platform": platform.value,
@@ -186,7 +187,9 @@ async def _fetch_comments_for_posts(
                     "limit": comment_limit,
                 },
             )
+            raise_if_adapter_error(prefetch_result, platform=platform.value)
         except Exception as exc:
+            raise_if_adapter_error(exc, platform=platform.value)
             logger.warning(
                 "searcher_prefetch_comments_failed",
                 platform=platform.value,
@@ -200,11 +203,13 @@ async def _fetch_comments_for_posts(
                     "get_comments",
                     {"platform": platform.value, "post_id": post.post_id, "limit": comment_limit},
                 )
+                raise_if_adapter_error(raw_comments, platform=platform.value)
                 for raw in raw_comments:
                     comment = _to_comment(raw, platform)
                     if comment and comment.comment_id:
                         comments.append(comment)
             except Exception as exc:
+                raise_if_adapter_error(exc, platform=platform.value)
                 logger.warning(
                     "searcher_comments_failed",
                     platform=platform.value,
@@ -245,12 +250,14 @@ async def _search_platform_batch(
                 tool_name = f"search_{platform.value}_batch"
                 tool_args = {"keywords": keywords, "limit_per_keyword": limit}
             raw_posts = await mcp_client.call_tool(tool_name, tool_args)
+            raise_if_adapter_error(raw_posts, platform=platform.value)
             for raw in raw_posts:
                 post = _to_post(raw, platform)
                 if post and post.post_id:
                     posts.append(post)
             await asyncio.sleep(settings.per_platform_delay_seconds)
         except Exception as exc:
+            raise_if_adapter_error(exc, platform=platform.value)
             logger.warning(
                 "searcher_platform_batch_failed",
                 platform=platform.value,
@@ -289,6 +296,7 @@ async def _search_platform_angle(
             try:
                 tool_name = f"search_{platform.value}"
                 raw_posts = await mcp_client.call_tool(tool_name, {"keyword": keyword, "limit": limit})
+                raise_if_adapter_error(raw_posts, platform=platform.value)
 
                 batch_posts: list[Post] = []
                 for raw in raw_posts:
@@ -307,6 +315,7 @@ async def _search_platform_angle(
                 comments.extend(batch_comments)
                 await asyncio.sleep(settings.per_platform_delay_seconds)
             except Exception as exc:
+                raise_if_adapter_error(exc, platform=platform.value)
                 logger.warning(
                     "searcher_platform_angle_failed",
                     platform=platform.value,
@@ -390,6 +399,8 @@ async def searcher_node(state: GraphState) -> GraphState:
     all_posts: list[Post] = []
     all_comments: list[Comment] = []
     for result in results:
+        if isinstance(result, AdapterCallError):
+            raise result
         if not isinstance(result, tuple):
             logger.error("searcher_task_failed", error=repr(result))
             continue

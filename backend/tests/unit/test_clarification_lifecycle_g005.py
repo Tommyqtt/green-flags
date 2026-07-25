@@ -86,7 +86,7 @@ def _install_research_spies(monkeypatch: pytest.MonkeyPatch, chat: Any) -> dict[
     )
     monkeypatch.setattr(
         chat,
-        "check_platform_auth",
+        "check_platform_readiness",
         lambda *args, **kwargs: forbidden_async("auth", *args, **kwargs),
     )
     monkeypatch.setattr(

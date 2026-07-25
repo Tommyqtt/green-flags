@@ -582,6 +582,8 @@ def trace_line(event_type: str, payload: dict[str, Any]) -> str | None:
     if event_type == "auth_required":
         names = ", ".join(str(p.get("platform", "?")) for p in payload.get("platforms", []))
         return f"AUTH|需登录: {names}"
+    if event_type == "recovery" and payload.get("kind") == "auth_busy":
+        return "AUTH|浏览器忙碌，请稍后重试"
     if event_type == "cache_hit":
         return "CACHE|返回缓存报告"
     if event_type == "chat_reply":
@@ -691,6 +693,8 @@ def start_chat_run(
         "run_id": None,
         "report": terminal_report(pending_turn),
         "auth_required": False,
+        "auth_busy": False,
+        "auth_retry_exhausted": False,
         "pending_auth": [],
         "topic_id": pending_turn.get("topic_id"),
         "paused": False,
@@ -732,6 +736,8 @@ def drain_active_run() -> dict[str, Any] | None:
             if event_type == "auth_required":
                 job["auth_required"] = True
                 job["pending_auth"] = payload.get("platforms", [])
+            elif event_type == "recovery" and payload.get("kind") == "auth_busy":
+                job["auth_busy"] = True
             elif event_type == "final_report":
                 job["report"] = payload
             elif event_type == "chat_reply":
@@ -743,6 +749,7 @@ def drain_active_run() -> dict[str, Any] | None:
                 job["error"] = job["turn"].get("assistant_error")
             elif event_type == "error":
                 job["error"] = payload.get("message")
+                job["auth_retry_exhausted"] = payload.get("code") == "auth_retry_exhausted"
         elif kind == "error":
             job["network_error"] = item.get("message")
         elif kind == "done":
@@ -788,7 +795,15 @@ def finish_active_run(job: dict[str, Any]) -> None:
         elif state is PendingTurnState.FAILED or job.get("error"):
             markdown = f"运行出错: {job['error']}"
             downloadable = False
+            retryable = not job.get("auth_retry_exhausted")
+        if job.get("auth_busy"):
+            markdown = "浏览器忙碌，请稍后重试。本次不会自动打开登录二维码。"
+            downloadable = False
             retryable = True
+        elif job.get("auth_retry_exhausted"):
+            markdown = "登录恢复重试次数已用尽。请提交新的研究请求后再试。"
+            downloadable = False
+            retryable = False
         elif not markdown:
             markdown = "（本轮未生成报告）"
             downloadable = False

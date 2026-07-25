@@ -6,6 +6,7 @@ import structlog
 from fastmcp import FastMCP
 
 from media_crawler_mcp.adapters.mediacrawler_adapter import get_adapter
+from media_crawler_mcp.tools._adapter_call import invoke_adapter
 
 logger = structlog.get_logger(__name__)
 
@@ -13,7 +14,7 @@ logger = structlog.get_logger(__name__)
 def register_tieba_tools(mcp: FastMCP) -> None:
 
     @mcp.tool()
-    async def search_tieba(keyword: str, limit: int = 20) -> list[dict]:
+    async def search_tieba(keyword: str, limit: int = 20) -> list[dict] | dict:
         """Search Baidu Tieba posts.
 
         Args:
@@ -25,15 +26,19 @@ def register_tieba_tools(mcp: FastMCP) -> None:
         """
         limit = min(max(1, limit), 50)
         adapter = get_adapter()
-        posts = await adapter.search("tieba", keyword, limit=limit)
-        logger.info("search_tieba_done", keyword=keyword, count=len(posts))
-        return posts
+
+        async def _run() -> list[dict]:
+            posts = await adapter.search("tieba", keyword, limit=limit)
+            logger.info("search_tieba_done", keyword=keyword, count=len(posts))
+            return posts
+
+        return await invoke_adapter(_run)
 
     @mcp.tool()
     async def search_tieba_batch(
         keywords: list[str],
         limit_per_keyword: int = 20,
-    ) -> list[dict]:
+    ) -> list[dict] | dict:
         """Search Baidu Tieba for multiple keywords in a single browser session.
 
         Prefer this over repeated search_tieba calls — it opens one browser
@@ -51,6 +56,12 @@ def register_tieba_tools(mcp: FastMCP) -> None:
             return []
         limit_per_keyword = min(max(1, limit_per_keyword), 50)
         adapter = get_adapter()
-        posts = await adapter.search_batch("tieba", keywords, limit_per_keyword=limit_per_keyword)
-        logger.info("search_tieba_batch_done", keywords=keywords, count=len(posts))
-        return posts
+
+        async def _run() -> list[dict]:
+            posts = await adapter.search_batch(
+                "tieba", keywords, limit_per_keyword=limit_per_keyword
+            )
+            logger.info("search_tieba_batch_done", keywords=keywords, count=len(posts))
+            return posts
+
+        return await invoke_adapter(_run)

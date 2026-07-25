@@ -267,27 +267,40 @@ def _initial_state(
 
 
 async def _ensure_cli_platform_auth(platforms: list[str]) -> None:
-    """Probe requested platforms and recover missing/expired sessions interactively."""
+    """Probe requested platforms with hybrid readiness and recover via QR when needed."""
     from greenflags.auth import (
         AUTH_REQUIRED_STATUSES,
         AUTHENTICATED,
-        check_platform_auth,
+        check_platform_readiness,
         login_platform_qrcode,
+        read_effective_platform_cookie,
     )
+    from greenflags.storage.research_workspace import ResearchWorkspaceStore
 
-    results = await check_platform_auth(platforms, active=True)
+    workspace = ResearchWorkspaceStore()
+    await workspace.init()
+    effective_cookies = {platform: read_effective_platform_cookie(platform) for platform in platforms}
+    results = await check_platform_readiness(
+        platforms,
+        workspace=workspace,
+        effective_cookies=effective_cookies,
+        force_active_preflight=True,
+    )
     for result in results:
         platform = result["platform"]
         status = result.get("status")
-        if status == AUTHENTICATED:
+        decision = result.get("decision")
+        if status == AUTHENTICATED or decision == "allow":
             console.print(f"[green]Authenticated:[/] {platform}")
             continue
         if status == "stub":
             console.print(f"[yellow]Skipping {platform}:[/] crawler is not implemented.")
             continue
-        if status == "probe_failed":
-            raise click.ClickException(f"Could not validate {platform} login: {result.get('message', 'unknown error')}")
-        if status not in AUTH_REQUIRED_STATUSES:
+        if decision == "block_ambiguous" or status in {"probe_failed", "busy"}:
+            raise click.ClickException(
+                f"Could not validate {platform} login: {result.get('message', status)}"
+            )
+        if status not in AUTH_REQUIRED_STATUSES and decision != "require_login":
             raise click.ClickException(f"Unexpected {platform} authentication status: {status}")
 
         reason = "expired" if status == "expired" else "missing"
@@ -297,7 +310,7 @@ async def _ensure_cli_platform_auth(platforms: list[str]) -> None:
             )
 
         console.print(f"[cyan]Waiting for {platform} QR login...[/]")
-        login_result = await login_platform_qrcode(platform)
+        login_result = await login_platform_qrcode(platform, workspace=workspace)
         if login_result.get("status") != AUTHENTICATED:
             raise click.ClickException(
                 f"{platform} QR login failed: {login_result.get('message', 'session was not validated')}"

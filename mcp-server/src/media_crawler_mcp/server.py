@@ -20,6 +20,8 @@ import sys
 import structlog
 from fastmcp import FastMCP
 
+from media_crawler_mcp.adapters.mediacrawler_adapter import get_adapter
+from media_crawler_mcp.tools._adapter_call import invoke_adapter
 from media_crawler_mcp.tools.auth import register_auth_tools
 from media_crawler_mcp.tools.bilibili import register_bilibili_tools
 from media_crawler_mcp.tools.tieba import register_tieba_tools
@@ -81,12 +83,19 @@ async def prefetch_comments(
     Returns:
         {"platform": ..., "prefetched": <number of comment rows now cached>}
     """
-    from media_crawler_mcp.adapters.mediacrawler_adapter import get_adapter
-
     adapter = get_adapter()
-    count = await adapter.prefetch_comments(platform, post_ids, limit=limit)
-    logger.info("prefetch_comments_done", platform=platform, posts=len(post_ids), prefetched=count)
-    return {"platform": platform, "prefetched": count}
+
+    async def _run() -> dict:
+        count = await adapter.prefetch_comments(platform, post_ids, limit=limit)
+        logger.info(
+            "prefetch_comments_done",
+            platform=platform,
+            posts=len(post_ids),
+            prefetched=count,
+        )
+        return {"platform": platform, "prefetched": count}
+
+    return await invoke_adapter(_run)
 
 
 @mcp.tool()

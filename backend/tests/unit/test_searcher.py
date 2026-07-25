@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import pytest
+
 from greenflags.agents.searcher import _fetch_comments_for_posts, _to_comment
+from greenflags.auth_errors import AdapterCallError
 from greenflags.schemas import Platform, Post
 
 
@@ -39,6 +42,20 @@ class FakeMCPClient:
         ]
 
 
+class BusyMCPClient(FakeMCPClient):
+    async def call_tool(self, tool_name: str, arguments: dict):
+        self.calls.append((tool_name, arguments))
+        return {
+            "platform": arguments["platform"],
+            "phase": "comments",
+            "classification": "busy",
+            "retryable": True,
+            "message": "platform browser busy",
+            "credential_source": "session_export",
+            "evidence": "",
+        }
+
+
 async def test_fetch_comments_for_xhs_top_posts(monkeypatch):
     async def fake_sleep(_seconds: float) -> None:
         return None
@@ -61,6 +78,25 @@ async def test_fetch_comments_for_xhs_top_posts(monkeypatch):
         ("prefetch_comments", {"platform": "xhs", "post_ids": ["high"], "limit": 3}),
         ("get_comments", {"platform": "xhs", "post_id": "high", "limit": 3}),
     ]
+
+
+@pytest.mark.asyncio
+async def test_fetch_comments_propagates_typed_busy_instead_of_empty_success(monkeypatch):
+    async def fake_sleep(_seconds: float) -> None:
+        return None
+
+    monkeypatch.setattr("greenflags.agents.searcher.asyncio.sleep", fake_sleep)
+
+    with pytest.raises(AdapterCallError) as error:
+        await _fetch_comments_for_posts(
+            BusyMCPClient(),
+            Platform.XHS,
+            [_post("p1", 10)],
+            top_n=1,
+            comment_limit=4,
+        )
+
+    assert error.value.classification == "busy"
 
 
 def test_to_comment_treats_zero_parent_comment_id_as_none():

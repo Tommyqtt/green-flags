@@ -32,7 +32,8 @@ from greenflags.agents.chat_controller import (
 from greenflags.agents.graph import build_graph, graph_invoke_config
 from greenflags.api.run_control import pause_run, register_run, unregister_run
 from greenflags.api.trace import TraceStream, emit_graph_trace_events
-from greenflags.auth import auth_probe_failures, auth_required, check_platform_auth
+from greenflags.auth import auth_required, check_platform_readiness, read_effective_platform_cookie
+from greenflags.auth_errors import AuthRejectedError
 from greenflags.config import get_settings
 from greenflags.reporting import report_payload_with_markdown, write_report_audit_files
 from greenflags.routing.application import ChatTurnDispatcher
@@ -80,6 +81,46 @@ def _build_turn_envelope_repository() -> TurnEnvelopeRepository:
 turn_envelope_repository_factory = _build_turn_envelope_repository
 
 
+async def _readiness_preflight(
+    *,
+    workspace: ResearchWorkspaceStore,
+    platforms: list[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return QR-blocking and ambiguous readiness outcomes without opening QR for busy."""
+
+    effective_cookies = {
+        platform: read_effective_platform_cookie(platform) for platform in platforms
+    }
+    results = await check_platform_readiness(
+        platforms,
+        workspace=workspace,
+        effective_cookies=effective_cookies,
+        force_active_preflight=settings.chat_auth_active_preflight,
+    )
+    return auth_required(results), [
+        result
+        for result in results
+        if result.get("decision") == "block_ambiguous"
+    ]
+
+
+async def _claim_auth_recovery_attempt(
+    workspace: ResearchWorkspaceStore,
+    *,
+    session_id: str,
+    topic_id: str,
+    canonical_original_prompt: str,
+) -> bool:
+    """Claim the workspace-authoritative retry slot."""
+
+    result = workspace.claim_auth_recovery_attempt(
+        session_id=session_id,
+        topic_id=topic_id,
+        canonical_original_prompt=canonical_original_prompt,
+    )
+    return (await result).allowed
+
+
 class ChatApproval(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -101,6 +142,7 @@ class ChatOptions(BaseModel):
     max_iterations: StrictInt | None = Field(default=None, ge=1, le=5)
     deep_mode: StrictBool | None = None
     topic_id: StrictStr | None = None
+    auth_recovery: StrictBool = False
     approval: ChatApproval | None = None
 
     @field_validator("platforms")
@@ -109,7 +151,7 @@ class ChatOptions(BaseModel):
         if value is None:
             return None
         normalized = [platform.strip().lower() for platform in value if platform.strip()]
-        invalid = set(normalized) - {"xhs", "zhihu"}
+        invalid = set(normalized) - {"xhs", "zhihu", "tieba", "weibo"}
         if invalid:
             raise ValueError(f"unsupported platforms: {sorted(invalid)}")
         return normalized
@@ -722,16 +764,28 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
             yield await finalize_stream()
             return
 
-        # Default preflight checks only credential presence. Active browser probes are
-        # available through /api/auth/status but are too flaky/expensive to gate every crawl.
-        auth_results = await check_platform_auth(
-            platform_list,
-            active=settings.chat_auth_active_preflight,
+        blocking_auth, ambiguous_auth = await _readiness_preflight(
+            workspace=workspace,
+            platforms=platform_list,
         )
-        blocking_auth = auth_required(auth_results)
-        if settings.chat_auth_active_preflight:
-            blocking_auth = [*blocking_auth, *auth_probe_failures(auth_results)]
+        if ambiguous_auth:
+            yield sse(
+                TraceEventType.RECOVERY.value,
+                {
+                    "kind": "auth_busy",
+                    "message": "Platform authentication check is temporarily unavailable.",
+                    "platforms": ambiguous_auth,
+                    "retryable": True,
+                },
+            )
+            yield await finalize_stream("auth_busy")
+            return
         if blocking_auth:
+            await workspace.seed_auth_recovery_anchor(
+                session_id=session_id,
+                topic_id=topic.id,
+                canonical_original_prompt=query,
+            )
             await workspace.complete_run(run_id=run_id, report=None, status="auth_required")
             yield sse(
                 TraceEventType.RECOVERY.value,
@@ -756,6 +810,32 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
             )
             yield await finalize_stream("auth_required")
             return
+
+        if request.options.auth_recovery:
+            anchored = await workspace.resolve_auth_recovery_prompt(
+                session_id=session_id,
+                topic_id=topic.id,
+            )
+            recovery_prompt = anchored or query
+            if not await _claim_auth_recovery_attempt(
+                workspace,
+                session_id=session_id,
+                topic_id=topic.id,
+                canonical_original_prompt=recovery_prompt,
+            ):
+                await workspace.complete_run(
+                    run_id=run_id, report=None, status="auth_retry_exhausted"
+                )
+                yield sse(
+                    TraceEventType.ERROR.value,
+                    {
+                        "code": "auth_retry_exhausted",
+                        "message": "Authentication retry limit reached; submit a new research request.",
+                        "retryable": False,
+                    },
+                )
+                yield await finalize_stream("auth_retry_exhausted")
+                return
 
         # ── Full graph run ────────────────────────────────────────────────────
         claim = await research_facade.claim(research_command)
@@ -914,6 +994,62 @@ async def _stream_graph(request: ChatRequest) -> AsyncGenerator[str, None]:
             {"run_id": run_id, "message": message},
         )
         yield await finalize_stream("paused")
+    except AuthRejectedError as exc:
+        if dispatch_claimed:
+            await research_facade.mark_auth_required(research_command, str(exc))
+            dispatch_claimed = False
+        await workspace.complete_run(run_id=run_id, report=None, status="auth_required")
+        await workspace.seed_auth_recovery_anchor(
+            session_id=session_id,
+            topic_id=topic.id,
+            canonical_original_prompt=query,
+        )
+        platform = exc.platform
+        invalidated_platforms = [platform] if platform else platform_list
+        for platform_name in invalidated_platforms:
+            try:
+                await workspace.invalidate_platform_auth_probes(platform=platform_name)
+            except Exception:
+                logger.warning(
+                    "auth_probe_invalidation_failed",
+                    platform=platform_name,
+                )
+        platforms = [
+            {
+                "platform": platform,
+                "status": "expired",
+                "message": str(exc),
+            }
+        ] if platform else [
+            {
+                "platform": name,
+                "status": "expired",
+                "message": str(exc),
+            }
+            for name in platform_list
+        ]
+        yield sse(
+            TraceEventType.RECOVERY.value,
+            {
+                "kind": "auth",
+                "message": "Platform login required before crawl can continue.",
+                "retryable": True,
+            },
+        )
+        yield sse(
+            TraceEventType.AUTH_REQUIRED.value,
+            {
+                "platforms": platforms,
+                "login_endpoint_template": "/api/auth/login/{platform}",
+                "retryable": True,
+                "workspace": {
+                    "session_id": session_id,
+                    "topic_id": topic.id,
+                    "run_id": run_id,
+                },
+            },
+        )
+        yield await finalize_stream("auth_required")
     except Exception as exc:
         if dispatch_claimed:
             await research_facade.mark_uncertain(research_command, str(exc))

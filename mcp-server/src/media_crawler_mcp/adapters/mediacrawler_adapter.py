@@ -25,6 +25,13 @@ from typing import Any
 
 import structlog
 
+from media_crawler_mcp.auth_session_export import (
+    SessionExport,
+    SessionExportError,
+    export_session_cookie,
+)
+from media_crawler_mcp.errors import AdapterError, AuthRejectedError, BrowserBusyError
+
 logger = structlog.get_logger(__name__)
 
 
@@ -65,6 +72,10 @@ def _max_comments_per_note() -> int:
 
 def _browser_launch_timeout() -> int:
     return max(5, int(os.getenv("MEDIACRAWLER_BROWSER_LAUNCH_TIMEOUT", "60")))
+
+
+def _auth_browser_lock_timeout() -> float:
+    return max(0.1, float(os.getenv("AUTH_BROWSER_LOCK_TIMEOUT_SECONDS", "120")))
 
 
 def _cdp_user_data_dir(platform: str) -> Path:
@@ -120,14 +131,6 @@ def _read_session_cookie(platform: str) -> str:
     if not path.exists():
         return ""
     return path.read_text(encoding="utf-8").strip()
-
-
-def _write_session_cookie(platform: str, cookie: str) -> None:
-    cookie = cookie.strip()
-    if not cookie:
-        return
-    _AUTH_SESSION_DIR.mkdir(parents=True, exist_ok=True)
-    _session_cookie_path(platform).write_text(cookie, encoding="utf-8")
 
 
 def _effective_auth_cookie(platform: str) -> str:
@@ -288,6 +291,109 @@ def _get_lock(platform: str) -> asyncio.Lock:
     if platform not in _platform_locks:
         _platform_locks[platform] = asyncio.Lock()
     return _platform_locks[platform]
+
+
+async def _acquire_lock(lock: asyncio.Lock, platform: str) -> None:
+    try:
+        await asyncio.wait_for(lock.acquire(), timeout=_auth_browser_lock_timeout())
+    except TimeoutError as exc:
+        raise BrowserBusyError(platform) from exc
+
+
+class _PlatformBrowserLease:
+    """Acquire platform then shared-browser locks, always releasing in reverse."""
+
+    def __init__(self, platform: str, *, browser: bool) -> None:
+        self.platform = platform
+        self.browser = browser
+        self.platform_lock = _get_lock(platform)
+        self.platform_acquired = False
+        self.browser_acquired = False
+
+    async def __aenter__(self) -> None:
+        await _acquire_lock(self.platform_lock, self.platform)
+        self.platform_acquired = True
+        if self.browser:
+            try:
+                await _acquire_lock(_crawler_browser_lock, self.platform)
+                self.browser_acquired = True
+            except Exception:
+                self.platform_lock.release()
+                self.platform_acquired = False
+                raise
+
+    async def __aexit__(self, *_args: Any) -> None:
+        if self.browser_acquired:
+            _crawler_browser_lock.release()
+        if self.platform_acquired:
+            self.platform_lock.release()
+
+
+class _BrowserLease:
+    """Acquire the shared browser lock with the same bounded busy contract."""
+
+    def __init__(self, platform: str) -> None:
+        self.platform = platform
+        self.acquired = False
+
+    async def __aenter__(self) -> None:
+        await _acquire_lock(_crawler_browser_lock, self.platform)
+        self.acquired = True
+
+    async def __aexit__(self, *_args: Any) -> None:
+        if self.acquired:
+            _crawler_browser_lock.release()
+
+
+_AUTH_REJECTION_MARKERS = (
+    "not logged in",
+    "login required",
+    "please login",
+    "authentication required",
+    "unauthorized",
+    "forbidden",
+    "cookie expired",
+    "cookie invalid",
+    "session expired",
+    "登录失效",
+    "请登录",
+    "未登录",
+)
+
+
+def _looks_like_auth_rejection(exc: Exception) -> bool:
+    message = str(exc).lower()
+    return any(marker in message for marker in _AUTH_REJECTION_MARKERS)
+
+
+def _auth_evidence(exc: Exception) -> str:
+    """Expose only a bounded classification clue, never request headers/cookies."""
+    message = str(exc).replace("\n", " ")
+    return message[:200]
+
+
+def _typed_adapter_error(*, platform: str, phase: str, exc: Exception) -> AdapterError:
+    """Convert an upstream failure into a sanitized, transportable taxonomy."""
+
+    lowered = str(exc).lower()
+    if isinstance(exc, (TimeoutError, ConnectionError, OSError)):
+        classification = "transport"
+        message = "platform transport failed"
+    elif any(marker in lowered for marker in ("429", "rate limit", "too many requests")):
+        classification = "rate_limited"
+        message = "platform rate limit reached"
+    else:
+        classification = "upstream"
+        message = "platform upstream request failed"
+    return AdapterError(
+        platform=platform,
+        phase=phase,
+        classification=classification,
+        retryable=True,
+        message=message,
+        credential_source=_auth_credential_source(platform),
+        evidence=type(exc).__name__,
+    )
 
 
 def _hash_user_id(user_id: str) -> str:
@@ -538,7 +644,7 @@ def _disable_comment_relevance_gate() -> None:
 
 async def _run_xhs_crawler(phase: str = "xhs crawl") -> None:
     """Run MediaCrawler XHS; writes results to data/xhs/jsonl/."""
-    async with _crawler_browser_lock:
+    async with _BrowserLease("xhs"):
         await _run_xhs_crawler_unlocked(phase)
 
 
@@ -832,7 +938,7 @@ def _configure_zhihu_detail(urls: list[str], max_comments: int) -> None:
 
 async def _run_zhihu_crawler(phase: str = "zhihu crawl") -> None:
     """Run MediaCrawler Zhihu; writes results to data/zhihu/jsonl/."""
-    async with _crawler_browser_lock:
+    async with _BrowserLease("zhihu"):
         await _run_zhihu_crawler_unlocked(phase)
 
 
@@ -993,7 +1099,7 @@ def _configure_weibo_detail(post_ids: list[str], max_comments: int) -> None:
 
 async def _run_tieba_crawler(phase: str = "tieba crawl") -> None:
     """Run MediaCrawler Tieba; writes results to data/tieba/jsonl/."""
-    async with _crawler_browser_lock:
+    async with _BrowserLease("tieba"):
         await _run_tieba_crawler_unlocked(phase)
 
 
@@ -1017,7 +1123,7 @@ async def _run_tieba_crawler_unlocked(phase: str = "tieba crawl") -> None:
 
 async def _run_weibo_crawler(phase: str = "weibo crawl") -> None:
     """Run MediaCrawler Weibo; writes results to data/weibo/jsonl/."""
-    async with _crawler_browser_lock:
+    async with _BrowserLease("weibo"):
         await _run_weibo_crawler_unlocked(phase)
 
 
@@ -1158,7 +1264,7 @@ async def _ensure_xhs_comments_cached(post_ids: list[str], limit_per_post: int) 
         post_ids=[pid for pid, _ in note_specs],
         count=len(note_specs),
     )
-    async with _crawler_browser_lock:
+    async with _BrowserLease("xhs"):
         _configure_xhs_detail_batch(note_specs, max_comments=limit_per_post)
         phase = f"comments for {len(note_specs)} note(s)"
         await _run_xhs_crawler_unlocked(phase)
@@ -1184,7 +1290,7 @@ async def _ensure_platform_comments_cached(platform: str, post_id: str, limit: i
     before_counts = _line_counts_for_paths(known_paths)
 
     logger.info("mediacrawler_platform_comments_prefetch_single", platform=platform, post_id=post_id, limit=limit)
-    async with _crawler_browser_lock:
+    async with _BrowserLease(platform):
         if platform == "zhihu":
             url = _lookup_zhihu_content_url(post_id)
             if not url:
@@ -1269,7 +1375,7 @@ async def _ensure_platform_comments_cached_batch(
         post_ids=lookup_ids,
     )
 
-    async with _crawler_browser_lock:
+    async with _BrowserLease(platform):
         if platform == "zhihu":
             _configure_zhihu_detail(crawl_ids, max_comments=limit)
             await _run_zhihu_crawler_unlocked(phase=f"zhihu batch comments {len(crawl_ids)} posts")
@@ -1489,8 +1595,8 @@ def _read_crawler_cookie_header(crawler: Any, platform: str) -> str:
     return str(headers.get("Cookie", "")).strip()
 
 
-async def _export_browser_auth_cookie(crawler: Any, platform: str) -> str:
-    """Persist cookies after QR login.
+async def _export_browser_auth_cookie(crawler: Any, platform: str) -> SessionExport:
+    """Durably export cookies after QR login, retaining rollback state.
 
     crawler.start() tears down Playwright before returning, so prefer the API
     client's validated Cookie header over a live browser_context export.
@@ -1515,9 +1621,9 @@ async def _export_browser_auth_cookie(crawler: Any, platform: str) -> str:
                     error=str(exc),
                 )
 
-    if cookie_str:
-        _write_session_cookie(platform, cookie_str)
-    return cookie_str
+    if not cookie_str:
+        raise SessionExportError("empty_session_cookie", "QR login did not produce a session cookie")
+    return export_session_cookie(_REPO_ROOT, platform, cookie_str)
 
 
 async def _safe_auth_reload(crawler: Any, platform: str) -> None:
@@ -1611,28 +1717,23 @@ async def _probe_platform_session_unlocked(platform: str) -> bool:
         os.chdir(original_cwd)
 
 
-async def _login_platform_qrcode_unlocked(platform: str) -> bool:
+async def _login_platform_qrcode_unlocked(platform: str) -> SessionExport | None:
     """Run MediaCrawler's visible QR flow without crawling content.
 
-    Returns True when crawler.start() completes. MediaCrawler already validates
-    the session with pong() before finishing a successful QR login.
+    Returns an uncommitted secure export when crawler.start() yields a cookie.
+    The caller must actively validate it, then commit or roll it back.
     """
     _configure_platform_auth(platform, qrcode=True)
     platform_key = "wb" if platform == "weibo" else platform
     crawler = None
     original_cwd = os.getcwd()
-    login_ok = False
     try:
         os.chdir(_MC_PATH)
         from main import CrawlerFactory
 
         crawler = CrawlerFactory.create_crawler(platform=platform_key)
         await crawler.start()
-        login_ok = True
-        try:
-            await _export_browser_auth_cookie(crawler, platform)
-        except Exception as exc:
-            logger.warning("mediacrawler_session_export_failed", platform=platform, error=str(exc))
+        return await _export_browser_auth_cookie(crawler, platform)
     finally:
         try:
             if crawler is not None and getattr(crawler, "browser_context", None):
@@ -1640,7 +1741,7 @@ async def _login_platform_qrcode_unlocked(platform: str) -> bool:
         except Exception as exc:
             logger.debug("mediacrawler_auth_login_close_failed", platform=platform, error=str(exc))
         os.chdir(original_cwd)
-    return login_ok
+    return None
 
 
 class MediaCrawlerAdapter:
@@ -1675,22 +1776,31 @@ class MediaCrawlerAdapter:
                 "message": "Credentials are present but have not been validated." if source != "none" else "No credentials found.",
             }
 
-        lock = _get_lock(platform)
-        async with lock, _crawler_browser_lock:
-            _begin_mediacrawler_run_log(platform, "auth probe")
-            try:
-                authenticated = await _probe_platform_session_unlocked(platform)
-            except Exception as exc:
-                logger.warning("mediacrawler_auth_probe_failed", platform=platform, error=str(exc))
-                return {
-                    "platform": platform,
-                    "status": "probe_failed",
-                    "active": True,
-                    "credential_source": source,
-                    "message": str(exc),
-                }
-            finally:
-                _end_mediacrawler_run_log()
+        try:
+            async with _PlatformBrowserLease(platform, browser=True):
+                _begin_mediacrawler_run_log(platform, "auth probe")
+                try:
+                    authenticated = await _probe_platform_session_unlocked(platform)
+                finally:
+                    _end_mediacrawler_run_log()
+        except BrowserBusyError:
+            return {
+                "platform": platform,
+                "status": "busy",
+                "active": True,
+                "credential_source": source,
+                "retryable": True,
+                "message": "platform browser busy",
+            }
+        except Exception as exc:
+            logger.warning("mediacrawler_auth_probe_failed", platform=platform, error=str(exc))
+            return {
+                "platform": platform,
+                "status": "probe_failed",
+                "active": True,
+                "credential_source": source,
+                "message": "authentication probe failed",
+            }
 
         return {
             "platform": platform,
@@ -1711,29 +1821,60 @@ class MediaCrawlerAdapter:
         if platform not in _WIRED_PLATFORMS:
             return await self.check_auth(platform, active=False)
 
-        lock = _get_lock(platform)
-        async with lock, _crawler_browser_lock:
-            _begin_mediacrawler_run_log(platform, "qrcode login")
-            try:
-                login_ok = await _login_platform_qrcode_unlocked(platform)
-                if login_ok:
-                    authenticated = True
-                else:
-                    authenticated = await _probe_platform_session_unlocked(platform)
-            except SystemExit:
-                authenticated = False
-                logger.warning("mediacrawler_auth_login_aborted", platform=platform)
-            except Exception as exc:
-                logger.warning("mediacrawler_auth_login_failed", platform=platform, error=str(exc))
-                return {
-                    "platform": platform,
-                    "status": "probe_failed",
-                    "active": True,
-                    "credential_source": _auth_credential_source(platform),
-                    "message": str(exc),
-                }
-            finally:
-                _end_mediacrawler_run_log()
+        try:
+            async with _PlatformBrowserLease(platform, browser=True):
+                _begin_mediacrawler_run_log(platform, "qrcode login")
+                try:
+                    export = await _login_platform_qrcode_unlocked(platform)
+                    if export is None:
+                        authenticated = False
+                    else:
+                        try:
+                            authenticated = await _probe_platform_session_unlocked(platform)
+                        except Exception:
+                            authenticated = False
+                        if authenticated:
+                            export.commit()
+                        else:
+                            export.rollback()
+                finally:
+                    _end_mediacrawler_run_log()
+        except BrowserBusyError:
+            return {
+                "platform": platform,
+                "status": "busy",
+                "active": True,
+                "credential_source": _auth_credential_source(platform),
+                "retryable": True,
+                "message": "platform browser busy",
+            }
+        except SessionExportError as exc:
+            logger.warning(
+                "mediacrawler_auth_session_export_failed",
+                platform=platform,
+                code=exc.code,
+            )
+            return {
+                "platform": platform,
+                "status": "probe_failed",
+                "active": True,
+                "credential_source": _auth_credential_source(platform),
+                "retryable": False,
+                "code": exc.code,
+                "message": "QR session export could not be completed",
+            }
+        except SystemExit:
+            authenticated = False
+            logger.warning("mediacrawler_auth_login_aborted", platform=platform)
+        except Exception as exc:
+            logger.warning("mediacrawler_auth_login_failed", platform=platform, error=str(exc))
+            return {
+                "platform": platform,
+                "status": "probe_failed",
+                "active": True,
+                "credential_source": _auth_credential_source(platform),
+                "message": "QR login could not be validated",
+            }
 
         return {
             "platform": platform,
@@ -1749,8 +1890,7 @@ class MediaCrawlerAdapter:
             return "unavailable"
         if platform not in _WIRED_PLATFORMS:
             return "stub"
-        cookie = os.getenv(_PLATFORM_COOKIE_ENV.get(platform, ""), "").strip()
-        if cookie or _has_saved_session(platform):
+        if _effective_auth_cookie(platform) or _has_saved_session(platform):
             return "ok"
         return "unavailable"
 
@@ -1769,12 +1909,11 @@ class MediaCrawlerAdapter:
         **kwargs: Any,
     ) -> list[dict]:
         """Search multiple keywords in one browser session and return sanitized posts."""
-        lock = _get_lock(platform)
-        async with lock:
-            keyword_list = _cap_keywords(_normalize_keywords(keywords))
-            if not keyword_list:
-                return []
-            try:
+        keyword_list = _cap_keywords(_normalize_keywords(keywords))
+        if not keyword_list:
+            return []
+        try:
+            async with _PlatformBrowserLease(platform, browser=False):
                 raw_posts = await self._raw_search_batch(
                     platform,
                     keyword_list,
@@ -1783,38 +1922,74 @@ class MediaCrawlerAdapter:
                 )
                 await asyncio.sleep(_RATE_LIMIT_DELAY)
                 return [_sanitize_post(p, platform) for p in raw_posts]
-            except Exception as exc:
-                logger.warning(
-                    "mediacrawler_search_batch_failed",
-                    platform=platform,
-                    keywords=keyword_list,
-                    error=str(exc),
-                )
-                return []
+        except (AuthRejectedError, BrowserBusyError):
+            raise
+        except Exception as exc:
+            if _looks_like_auth_rejection(exc):
+                error = AuthRejectedError(platform, "platform rejected the active session", _auth_evidence(exc))
+                error.credential_source = _auth_credential_source(platform)
+                raise error from exc
+            logger.warning(
+                "mediacrawler_search_batch_failed",
+                platform=platform,
+                keywords=keyword_list,
+                error_type=type(exc).__name__,
+            )
+            raise _typed_adapter_error(platform=platform, phase="search", exc=exc) from exc
 
     async def get_post_detail(self, platform: str, post_id: str) -> dict | None:
         """Fetch full post content."""
-        lock = _get_lock(platform)
-        async with lock:
-            try:
+        try:
+            async with _PlatformBrowserLease(platform, browser=False):
                 raw = await self._raw_post_detail(platform, post_id)
                 await asyncio.sleep(_RATE_LIMIT_DELAY)
                 return _sanitize_post(raw, platform) if raw else None
-            except Exception as exc:
-                logger.warning("mediacrawler_post_detail_failed", platform=platform, post_id=post_id, error=str(exc))
-                return None
+        except (AuthRejectedError, BrowserBusyError):
+            raise
+        except Exception as exc:
+            if _looks_like_auth_rejection(exc):
+                error = AuthRejectedError(
+                    platform,
+                    "platform rejected the active session",
+                    _auth_evidence(exc),
+                    phase="detail",
+                )
+                error.credential_source = _auth_credential_source(platform)
+                raise error from exc
+            logger.warning(
+                "mediacrawler_post_detail_failed",
+                platform=platform,
+                post_id=post_id,
+                error_type=type(exc).__name__,
+            )
+            raise _typed_adapter_error(platform=platform, phase="detail", exc=exc) from exc
 
     async def get_comments(self, platform: str, post_id: str, limit: int = 50) -> list[dict]:
         """Fetch comments for a post."""
-        lock = _get_lock(platform)
-        async with lock:
-            try:
+        try:
+            async with _PlatformBrowserLease(platform, browser=False):
                 raw_comments = await self._raw_get_comments(platform, post_id, limit)
                 await asyncio.sleep(_RATE_LIMIT_DELAY)
                 return [_sanitize_comment(c, platform, post_id) for c in raw_comments]
-            except Exception as exc:
-                logger.warning("mediacrawler_comments_failed", platform=platform, post_id=post_id, error=str(exc))
-                return []
+        except (AuthRejectedError, BrowserBusyError):
+            raise
+        except Exception as exc:
+            if _looks_like_auth_rejection(exc):
+                error = AuthRejectedError(
+                    platform,
+                    "platform rejected the active session",
+                    _auth_evidence(exc),
+                    phase="comments",
+                )
+                error.credential_source = _auth_credential_source(platform)
+                raise error from exc
+            logger.warning(
+                "mediacrawler_comments_failed",
+                platform=platform,
+                post_id=post_id,
+                error_type=type(exc).__name__,
+            )
+            raise _typed_adapter_error(platform=platform, phase="comments", exc=exc) from exc
 
     async def prefetch_comments(
         self, platform: str, post_ids: list[str], limit: int = 50
@@ -1838,9 +2013,24 @@ class MediaCrawlerAdapter:
                 return len(rows)
             logger.info("prefetch_comments_platform_not_wired", platform=platform)
             return 0
+        except (AuthRejectedError, BrowserBusyError):
+            raise
         except Exception as exc:
-            logger.warning("prefetch_comments_failed", platform=platform, error=str(exc))
-            return 0
+            if _looks_like_auth_rejection(exc):
+                error = AuthRejectedError(
+                    platform,
+                    "platform rejected the active session",
+                    _auth_evidence(exc),
+                    phase="comments",
+                )
+                error.credential_source = _auth_credential_source(platform)
+                raise error from exc
+            logger.warning(
+                "prefetch_comments_failed",
+                platform=platform,
+                error_type=type(exc).__name__,
+            )
+            raise _typed_adapter_error(platform=platform, phase="comments", exc=exc) from exc
 
     # ── Internal raw calls ───────────────────────────────────────────────────
 
@@ -1863,7 +2053,7 @@ class MediaCrawlerAdapter:
 
         if platform == "xhs":
             logger.info("mediacrawler_xhs_search_start", keywords=keyword_list, limit_per_keyword=limit_per_keyword)
-            async with _crawler_browser_lock:
+            async with _BrowserLease(platform):
                 _configure_xhs(keyword_list, limit_per_keyword, **kwargs)
                 before_line = _jsonl_line_count(_search_contents_jsonl_path("xhs"))
                 await _run_xhs_crawler_unlocked(phase=f"search ({', '.join(keyword_list)})")
@@ -1873,7 +2063,7 @@ class MediaCrawlerAdapter:
 
         if platform == "zhihu":
             logger.info("mediacrawler_zhihu_search_start", keywords=keyword_list, limit_per_keyword=limit_per_keyword)
-            async with _crawler_browser_lock:
+            async with _BrowserLease(platform):
                 _configure_zhihu(keyword_list, limit_per_keyword)
                 before_line = _jsonl_line_count(_search_contents_jsonl_path("zhihu"))
                 await _run_zhihu_crawler_unlocked(phase=f"zhihu search ({', '.join(keyword_list)})")
@@ -1889,7 +2079,7 @@ class MediaCrawlerAdapter:
 
         if platform == "tieba":
             logger.info("mediacrawler_tieba_search_start", keywords=keyword_list, limit_per_keyword=limit_per_keyword)
-            async with _crawler_browser_lock:
+            async with _BrowserLease(platform):
                 _configure_tieba(keyword_list, limit_per_keyword)
                 before_line = _jsonl_line_count(_search_contents_jsonl_path("tieba"))
                 await _run_tieba_crawler_unlocked(phase=f"tieba search ({', '.join(keyword_list)})")
@@ -1899,7 +2089,7 @@ class MediaCrawlerAdapter:
 
         if platform == "weibo":
             logger.info("mediacrawler_weibo_search_start", keywords=keyword_list, limit_per_keyword=limit_per_keyword)
-            async with _crawler_browser_lock:
+            async with _BrowserLease(platform):
                 _configure_weibo(keyword_list, limit_per_keyword, **kwargs)
                 before_line = _jsonl_line_count(_search_contents_jsonl_path("weibo"))
                 await _run_weibo_crawler_unlocked(phase=f"weibo search ({', '.join(keyword_list)})")

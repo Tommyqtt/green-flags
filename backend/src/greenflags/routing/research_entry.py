@@ -23,6 +23,7 @@ class DispatchStatus(StrEnum):
     DISPATCHING = "dispatching"
     COMPLETED = "completed"
     UNCERTAIN = "uncertain"
+    AUTH_REQUIRED = "auth_required"
 
 
 @dataclass(frozen=True)
@@ -640,6 +641,19 @@ class ResearchEntryFacade:
             command.decision_key,
             expected=DispatchStatus.DISPATCHING,
             target=DispatchStatus.UNCERTAIN,
+            error=error,
+        )
+
+    async def mark_auth_required(
+        self,
+        command: AuthorizedResearchCommand,
+        error: str,
+    ) -> ResearchDispatch:
+        _require_command(command)
+        return await self.repository.transition(
+            command.decision_key,
+            expected=DispatchStatus.DISPATCHING,
+            target=DispatchStatus.AUTH_REQUIRED,
             error=error,
         )
 
