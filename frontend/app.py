@@ -1094,58 +1094,96 @@ def preserve_dark_state() -> bool:
 def inject_button_state_overrides() -> None:
     st.markdown(
         """
-        <style>
-        div[data-testid="stButtonGroup"] button {
-          border-color: var(--border) !important;
-          background-color: var(--surface) !important;
-          background: var(--surface) !important;
-          color: var(--ink) !important;
-          box-shadow: none !important;
-          transition: none !important;
+<style>
+div[data-testid="stButtonGroup"] button,
+div[data-testid="stButtonGroup"] button[data-testid="stBaseButton-segmented_control"],
+div[data-testid="stButtonGroup"] button[data-testid="stBaseButton-pills"] {
+  border-color: var(--border) !important;
+  background-color: var(--surface) !important;
+  background: var(--surface) !important;
+  color: var(--ink) !important;
+  box-shadow: none !important;
+  transition: none !important;
+}
+div[data-testid="stButtonGroup"] button *,
+div[data-testid="stButtonGroup"] button p,
+div[data-testid="stButtonGroup"] button span {
+  color: inherit !important;
+  fill: currentColor !important;
+}
+div[data-testid="stButtonGroup"] button:hover,
+div[data-testid="stButtonGroup"] button[data-testid="stBaseButton-segmented_control"]:hover,
+div[data-testid="stButtonGroup"] button[data-testid="stBaseButton-pills"]:hover,
+div[data-testid="stButtonGroup"] button:active,
+div[data-testid="stButtonGroup"] button:has(*:active) {
+  border-color: var(--focus) !important;
+  background-color: var(--surface_soft) !important;
+  background: var(--surface_soft) !important;
+  color: var(--ink) !important;
+  box-shadow: none !important;
+}
+div[data-testid="stButtonGroup"] button[aria-checked="true"],
+div[data-testid="stButtonGroup"] button[aria-pressed="true"],
+div[data-testid="stButtonGroup"] button[aria-selected="true"],
+div[data-testid="stButtonGroup"] button[data-selected="true"],
+div[data-testid="stButtonGroup"] button[data-testid="stBaseButton-segmented_controlActive"],
+div[data-testid="stButtonGroup"] button[data-testid="stBaseButton-pillsActive"] {
+  border-color: var(--warm) !important;
+  background-color: var(--warm) !important;
+  background: var(--warm) !important;
+  color: var(--primary-text) !important;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary-text) 30%, transparent) !important;
         }
-        div[data-testid="stButtonGroup"] button *,
-        div[data-testid="stButtonGroup"] button p,
-        div[data-testid="stButtonGroup"] button span {
-          color: inherit !important;
-          fill: currentColor !important;
-        }
-        div[data-testid="stButtonGroup"] button:hover {
-          border-color: var(--focus) !important;
-          background-color: var(--surface_soft) !important;
-          background: var(--surface_soft) !important;
-          color: var(--ink) !important;
-          box-shadow: none !important;
-        }
-        div[data-testid="stButtonGroup"] button[aria-checked="true"],
-        div[data-testid="stButtonGroup"] button[aria-pressed="true"],
-        div[data-testid="stButtonGroup"] button[aria-selected="true"],
-        div[data-testid="stButtonGroup"] button[data-selected="true"] {
-          border-color: var(--warm) !important;
-          background-color: var(--warm) !important;
-          background: var(--warm) !important;
-          color: var(--primary-text) !important;
-          box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary-text) 30%, transparent) !important;
-        }
-        div[data-testid="stButtonGroup"] button[aria-checked="true"] *,
-        div[data-testid="stButtonGroup"] button[aria-pressed="true"] *,
-        div[data-testid="stButtonGroup"] button[aria-selected="true"] *,
-        div[data-testid="stButtonGroup"] button[data-selected="true"] * {
-          color: var(--primary-text) !important;
-          fill: var(--primary-text) !important;
-        }
-        div[data-testid="stButtonGroup"] button:active,
-        div[data-testid="stButtonGroup"] button:has(*:active) {
-          border-color: var(--warm) !important;
-          background-color: var(--warm) !important;
-          background: var(--warm) !important;
-          color: var(--primary-text) !important;
-        }
-        div[data-testid="stButtonGroup"] button:active *,
-        div[data-testid="stButtonGroup"] button:has(*:active) * {
-          color: var(--primary-text) !important;
-          fill: var(--primary-text) !important;
-        }
-        </style>
+div[data-testid="stButtonGroup"] button[aria-checked="true"] *,
+div[data-testid="stButtonGroup"] button[aria-pressed="true"] *,
+div[data-testid="stButtonGroup"] button[aria-selected="true"] *,
+div[data-testid="stButtonGroup"] button[data-selected="true"] *,
+div[data-testid="stButtonGroup"] button[data-testid="stBaseButton-segmented_controlActive"] *,
+div[data-testid="stButtonGroup"] button[data-testid="stBaseButton-pillsActive"] * {
+  color: var(--primary-text) !important;
+  fill: var(--primary-text) !important;
+}
+div[data-testid="stToggle"],
+.st-key-appearance_dark_toggle {
+  color: var(--ink) !important;
+}
+div[data-testid="stToggle"] label,
+div[data-testid="stToggle"] [data-testid="stWidgetLabel"],
+.st-key-appearance_dark_toggle label,
+.st-key-appearance_dark_toggle [data-testid="stWidgetLabel"],
+.st-key-appearance_dark_toggle p {
+  color: var(--ink) !important;
+  opacity: 1 !important;
+}
+div[data-testid="stToggle"] [role="switch"],
+.st-key-appearance_dark_toggle [role="switch"] {
+  border-color: var(--border) !important;
+  background-color: var(--surface_soft) !important;
+  box-shadow: none !important;
+}
+div[data-testid="stToggle"] [role="switch"][aria-checked="true"],
+.st-key-appearance_dark_toggle [role="switch"][aria-checked="true"] {
+  border-color: var(--warm) !important;
+  background-color: var(--warm) !important;
+}
+div[data-testid="stToggle"] [role="switch"] *,
+.st-key-appearance_dark_toggle [role="switch"] * {
+  color: var(--ink) !important;
+}
+.st-key-appearance_dark_toggle [data-baseweb="checkbox"] > div:first-child {
+  border-color: var(--border) !important;
+  background-color: var(--surface_soft) !important;
+  box-shadow: inset 0 0 0 1px var(--border) !important;
+}
+.st-key-appearance_dark_toggle [data-baseweb="checkbox"]:has(input[aria-checked="true"]) > div:first-child {
+  border-color: var(--warm) !important;
+  background-color: var(--warm) !important;
+  box-shadow: inset 0 0 0 1px var(--warm) !important;
+}
+.st-key-appearance_dark_toggle [data-baseweb="checkbox"] > div:first-child > div {
+  background-color: var(--surface) !important;
+}
+</style>
         """,
         unsafe_allow_html=True,
     )
