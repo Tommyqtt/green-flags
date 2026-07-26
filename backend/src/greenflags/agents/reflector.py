@@ -20,6 +20,7 @@ import structlog
 from greenflags.agents.state import GraphState
 from greenflags.config import get_settings
 from greenflags.llm.factory import get_llm
+from greenflags.llm.message_text import message_text
 from greenflags.schemas import ReflectionDecision, TraceEvent, TraceEventType
 
 logger = structlog.get_logger(__name__)
@@ -73,7 +74,7 @@ async def _repair_reflection_json(llm, raw: str) -> dict:
             "content": f"Repair this reflection JSON so Python json.loads can parse it:\n{raw}",
         },
     ])
-    repaired = response.content if hasattr(response, "content") else str(response)
+    repaired = message_text(response)
     return _load_reflection_json(repaired)
 
 
@@ -119,7 +120,7 @@ async def reflector_node(state: GraphState) -> GraphState:
         {"role": "user", "content": user_msg},
     ])
 
-    raw = response.content if hasattr(response, "content") else str(response)
+    raw = message_text(response)
     try:
         reflection_dict = _load_reflection_json(raw)
     except json.JSONDecodeError as exc:

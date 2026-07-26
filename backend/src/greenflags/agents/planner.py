@@ -16,6 +16,7 @@ import structlog
 from greenflags.agents.state import GraphState
 from greenflags.config import get_settings
 from greenflags.llm.factory import get_llm
+from greenflags.llm.message_text import message_text
 from greenflags.schemas import KeywordGroup, Platform, SearchPlan, TraceEvent, TraceEventType
 from greenflags.tools.relevance import default_pitfall_signals_from_plan
 
@@ -83,7 +84,7 @@ async def _repair_plan_json(llm, raw: str) -> dict:
             "content": f"Repair this search-plan JSON so Python json.loads can parse it:\n{raw}",
         },
     ])
-    repaired = response.content if hasattr(response, "content") else str(response)
+    repaired = message_text(response)
     return _load_plan_json(repaired)
 
 
@@ -163,7 +164,7 @@ async def planner_node(state: GraphState) -> GraphState:
         {"role": "user", "content": user_message},
     ])
 
-    raw = response.content if hasattr(response, "content") else str(response)
+    raw = message_text(response)
     try:
         plan_dict = _load_plan_json(raw)
     except json.JSONDecodeError as exc:

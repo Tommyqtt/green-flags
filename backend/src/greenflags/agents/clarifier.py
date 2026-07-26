@@ -15,6 +15,7 @@ import structlog
 from greenflags.agents.state import GraphState
 from greenflags.config import get_settings
 from greenflags.llm.factory import get_llm
+from greenflags.llm.message_text import message_text
 from greenflags.schemas import (
     ClarificationAssessment,
     ClarificationQuestion,
@@ -90,7 +91,7 @@ async def _repair_assessment_json(llm, raw: str) -> dict:
             "content": f"Repair this clarification JSON so Python json.loads can parse it:\n{raw}",
         },
     ])
-    repaired = response.content if hasattr(response, "content") else str(response)
+    repaired = message_text(response)
     return _load_assessment_json(repaired)
 
 
@@ -155,7 +156,7 @@ async def clarifier_node(state: GraphState) -> GraphState:
             {"role": "system", "content": CLARIFIER_SYSTEM_PROMPT},
             {"role": "user", "content": f"User query: {query}"},
         ])
-        raw = response.content if hasattr(response, "content") else str(response)
+        raw = message_text(response)
         try:
             assessment_dict = _load_assessment_json(raw)
         except json.JSONDecodeError as exc:

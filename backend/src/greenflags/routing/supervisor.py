@@ -11,6 +11,7 @@ from typing import Any, Protocol
 
 from pydantic import ValidationError
 
+from greenflags.llm.message_text import message_text
 from greenflags.routing.models import (
     ResolvedContext,
     SemanticIntent,
@@ -185,9 +186,9 @@ class LiteLLMNoToolsBackend:
 
     async def complete(self, prompt: str) -> str:
         response = await self._get_llm().ainvoke([{"role": "user", "content": prompt}])
-        content = getattr(response, "content", None)
-        if not isinstance(content, str):
-            raise TypeError("LLM response content must be a string")
+        content = message_text(response)
+        if not content:
+            raise TypeError("LLM response content must be a non-empty string")
         return content
 
     def _get_llm(self) -> Any:

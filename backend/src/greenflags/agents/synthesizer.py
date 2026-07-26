@@ -18,6 +18,7 @@ import structlog
 from greenflags.agents.state import GraphState
 from greenflags.config import get_settings
 from greenflags.llm.factory import get_llm
+from greenflags.llm.message_text import message_text
 from greenflags.schemas import (
     Citation,
     Platform,
@@ -122,7 +123,7 @@ async def _repair_report_json(llm, raw: str) -> dict:
             "content": f"Repair this report JSON so Python json.loads can parse it:\n{raw}",
         },
     ])
-    repaired = response.content if hasattr(response, "content") else str(response)
+    repaired = message_text(response)
     return _load_report_json(repaired)
 
 
@@ -334,7 +335,7 @@ async def synthesizer_node(state: GraphState) -> GraphState:
         {"role": "user", "content": user_msg},
     ])
 
-    raw = response.content if hasattr(response, "content") else str(response)
+    raw = message_text(response)
     try:
         report_dict = _load_report_json(raw)
     except json.JSONDecodeError as exc:

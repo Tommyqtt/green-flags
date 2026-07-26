@@ -989,6 +989,45 @@ async def test_search_auth_rejection_is_typed_not_empty(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_search_xhs_form_failed_is_auth_rejection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import media_crawler_mcp.adapters.mediacrawler_adapter as mod
+
+    async def reject(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("form failed")
+
+    monkeypatch.setattr(get_adapter(), "_raw_search_batch", reject)
+    monkeypatch.setattr(mod, "_RATE_LIMIT_DELAY", 0)
+
+    with pytest.raises(AuthRejectedError) as error:
+        await get_adapter().search_batch("xhs", ["避雷"])
+
+    assert error.value.classification == "auth_rejected"
+    assert error.value.platform == "xhs"
+
+
+@pytest.mark.asyncio
+async def test_search_non_xhs_form_failed_is_upstream_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import media_crawler_mcp.adapters.mediacrawler_adapter as mod
+
+    async def reject(*_args: object, **_kwargs: object) -> None:
+        raise RuntimeError("form failed")
+
+    monkeypatch.setattr(get_adapter(), "_raw_search_batch", reject)
+    monkeypatch.setattr(mod, "_RATE_LIMIT_DELAY", 0)
+
+    with pytest.raises(AdapterError) as error:
+        await get_adapter().search_batch("zhihu", ["避雷"])
+
+    assert not isinstance(error.value, AuthRejectedError)
+    assert error.value.classification == "upstream"
+    assert error.value.platform == "zhihu"
+
+
+@pytest.mark.asyncio
 async def test_search_upstream_failure_is_typed_not_empty(monkeypatch):
     import media_crawler_mcp.adapters.mediacrawler_adapter as mod
 

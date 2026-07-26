@@ -20,6 +20,7 @@ import structlog
 from greenflags.agents.state import GraphState
 from greenflags.config import get_settings
 from greenflags.llm.factory import get_llm
+from greenflags.llm.message_text import message_text
 from greenflags.schemas import (
     FilterDecision,
     FilteredCorpus,
@@ -165,7 +166,7 @@ async def _classify_batch(llm, items: list[dict], intent_context: str) -> list[F
         {"role": "system", "content": FILTER_SYSTEM_PROMPT},
         {"role": "user", "content": user_msg},
     ])
-    raw = response.content if hasattr(response, "content") else str(response)
+    raw = message_text(response)
     raw = _strip_json_fences(raw)
 
     decisions = []

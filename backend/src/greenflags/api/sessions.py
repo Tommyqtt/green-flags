@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import structlog
 from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
 
 from greenflags.api.run_control import session_has_active_run
 from greenflags.storage.qdrant_client import delete_topic_vectors
@@ -34,6 +35,21 @@ async def get_session(session_id: str) -> dict:
     if detail is None:
         raise HTTPException(status_code=404, detail="session not found")
     return detail
+
+
+class SessionRenameRequest(BaseModel):
+    title: str = Field(min_length=1, max_length=60)
+
+
+@router.patch("/sessions/{session_id}")
+async def rename_session(session_id: str, payload: SessionRenameRequest) -> dict[str, object]:
+    """Rename one chat session."""
+
+    store = ResearchWorkspaceStore()
+    renamed = await store.rename_session(session_id, payload.title)
+    if not renamed:
+        raise HTTPException(status_code=404, detail="session not found")
+    return {"session_id": session_id, "title": payload.title.strip()[:60]}
 
 
 @router.delete("/sessions/{session_id}")

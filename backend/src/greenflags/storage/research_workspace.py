@@ -121,8 +121,7 @@ def validate_workspace_database(path: str | Path) -> WorkspaceDiagnostic:
                 )
             for table, required in _WORKSPACE_COLUMNS.items():
                 columns = {
-                    str(row[1])
-                    for row in db.execute(f"PRAGMA table_info({table})").fetchall()
+                    str(row[1]) for row in db.execute(f"PRAGMA table_info({table})").fetchall()
                 }
                 if not required.issubset(columns):
                     missing = sorted(required - columns)
@@ -1150,7 +1149,7 @@ class ResearchWorkspaceStore:
             sessions.append(
                 {
                     "session_id": session_id,
-                    "title": (first_user or title or "未命名避雷主题").strip()[:60],
+                    "title": (title or first_user or "未命名避雷主题").strip()[:60],
                     "created_at": created_at,
                     "updated_at": updated_at,
                     "message_count": message_count,
@@ -1232,6 +1231,18 @@ class ResearchWorkspaceStore:
             await db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
             await db.commit()
         return topic_ids
+
+    async def rename_session(self, session_id: str, title: str) -> bool:
+        """Rename a session; returns False when the session does not exist."""
+
+        await self.init()
+        async with self.connect() as db:
+            cursor = await db.execute(
+                "UPDATE sessions SET title = ?, updated_at = ? WHERE id = ?",
+                (title.strip()[:60], _now_iso(), session_id),
+            )
+            await db.commit()
+            return cursor.rowcount > 0
 
     async def list_evidence_chunks(
         self,

@@ -38,12 +38,12 @@ class Settings(BaseSettings):
     openai_api_key: str = Field(default="", alias="OPENAI_API_KEY")
 
     # ── LLM model routing ──────────────────────────────────────────────────────
-    llm_clarifier_model: str = "deepseek/deepseek-chat"
-    llm_planner_model: str = "deepseek/deepseek-chat"
-    llm_filter_model: str = "deepseek/deepseek-chat"
+    llm_clarifier_model: str = "deepseek/deepseek-v4-flash"
+    llm_planner_model: str = "deepseek/deepseek-v4-flash"
+    llm_filter_model: str = "deepseek/deepseek-v4-flash"
     # Swap to "anthropic/claude-3-5-sonnet-20241022" for demos
-    llm_synthesizer_model: str = "deepseek/deepseek-chat"
-    llm_reflector_model: str = "deepseek/deepseek-chat"
+    llm_synthesizer_model: str = "deepseek/deepseek-v4-flash"
+    llm_reflector_model: str = "deepseek/deepseek-v4-flash"
     llm_judge_model: str = "openai/gpt-4o"
 
     # ── LangSmith ─────────────────────────────────────────────────────────────

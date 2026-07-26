@@ -354,16 +354,27 @@ _AUTH_REJECTION_MARKERS = (
     "forbidden",
     "cookie expired",
     "cookie invalid",
+    "expired cookie",
+    "invalid cookie",
     "session expired",
+    "session invalid",
+    "expired session",
+    "invalid session",
+    "login expired",
+    "login invalid",
     "登录失效",
     "请登录",
     "未登录",
 )
 
+_XHS_AUTH_REJECTION_MARKERS = ("form failed",)
 
-def _looks_like_auth_rejection(exc: Exception) -> bool:
+
+def _looks_like_auth_rejection(exc: Exception, *, platform: str | None = None) -> bool:
     message = str(exc).lower()
-    return any(marker in message for marker in _AUTH_REJECTION_MARKERS)
+    if any(marker in message for marker in _AUTH_REJECTION_MARKERS):
+        return True
+    return platform == "xhs" and any(marker in message for marker in _XHS_AUTH_REJECTION_MARKERS)
 
 
 def _auth_evidence(exc: Exception) -> str:
@@ -1925,7 +1936,7 @@ class MediaCrawlerAdapter:
         except (AuthRejectedError, BrowserBusyError):
             raise
         except Exception as exc:
-            if _looks_like_auth_rejection(exc):
+            if _looks_like_auth_rejection(exc, platform=platform):
                 error = AuthRejectedError(platform, "platform rejected the active session", _auth_evidence(exc))
                 error.credential_source = _auth_credential_source(platform)
                 raise error from exc
@@ -1947,7 +1958,7 @@ class MediaCrawlerAdapter:
         except (AuthRejectedError, BrowserBusyError):
             raise
         except Exception as exc:
-            if _looks_like_auth_rejection(exc):
+            if _looks_like_auth_rejection(exc, platform=platform):
                 error = AuthRejectedError(
                     platform,
                     "platform rejected the active session",
@@ -1974,7 +1985,7 @@ class MediaCrawlerAdapter:
         except (AuthRejectedError, BrowserBusyError):
             raise
         except Exception as exc:
-            if _looks_like_auth_rejection(exc):
+            if _looks_like_auth_rejection(exc, platform=platform):
                 error = AuthRejectedError(
                     platform,
                     "platform rejected the active session",
@@ -2016,7 +2027,7 @@ class MediaCrawlerAdapter:
         except (AuthRejectedError, BrowserBusyError):
             raise
         except Exception as exc:
-            if _looks_like_auth_rejection(exc):
+            if _looks_like_auth_rejection(exc, platform=platform):
                 error = AuthRejectedError(
                     platform,
                     "platform rejected the active session",

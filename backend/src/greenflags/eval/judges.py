@@ -14,6 +14,7 @@ import structlog
 
 from greenflags.config import get_settings
 from greenflags.llm.factory import get_judge_llm
+from greenflags.llm.message_text import message_text
 from greenflags.schemas import Report
 
 logger = structlog.get_logger(__name__)
@@ -73,7 +74,7 @@ async def _repair_judge_json(raw: str) -> dict[str, Any]:
             "content": f"Repair this judge JSON so Python json.loads can parse it:\n{raw}",
         },
     ])
-    repaired = response.content if hasattr(response, "content") else str(response)
+    repaired = message_text(response)
     return _load_judge_json(repaired)
 
 
@@ -108,7 +109,7 @@ async def score_report(
         {"role": "user", "content": user_msg},
     ])
 
-    raw = response.content if hasattr(response, "content") else str(response)
+    raw = message_text(response)
     try:
         return _load_judge_json(raw)
     except json.JSONDecodeError as exc:
