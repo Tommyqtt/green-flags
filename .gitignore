@@ -34,6 +34,7 @@ coverage.xml
 # IDE
 .idea/
 .vscode/
+.cursor/
 *.swp
 *.swo
 .DS_Store
@@ -52,6 +53,7 @@ frontend/node_modules/
 data/
 *.db
 *.sqlite
+*.sqlite3
 *.log
 
 # Playwright
@@ -67,3 +69,7 @@ third_party/MediaCrawler/data/
 
 # Eval outputs
 backend/src/greenflags/eval/outputs/
+
+# Local WIP snapshots / notes
+*.vibe-wip.py
+docs/greenflags.txt
