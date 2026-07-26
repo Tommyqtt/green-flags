@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import pytest
 
-
 # ── Adapter: _ensure_platform_comments_cached_batch ───────────────────────────
 
 
