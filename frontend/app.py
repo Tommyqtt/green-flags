@@ -53,6 +53,7 @@ try:
         renew_turn_after_auth,
         terminal_report,
     )
+    from frontend.settings_state import auth_status_presentation, normalize_auth_results
 except ModuleNotFoundError:  # pragma: no cover - direct Streamlit script launch
     from conversation_tree import (  # type: ignore[no-redef]
         add_message,
@@ -77,14 +78,19 @@ except ModuleNotFoundError:  # pragma: no cover - direct Streamlit script launch
         renew_turn_after_auth,
         terminal_report,
     )
+    from settings_state import (  # type: ignore[no-redef]
+        auth_status_presentation,
+        normalize_auth_results,
+    )
 
 BACKEND_URL = os.getenv("BACKEND_URL", "http://localhost:8000")
 HISTORY_VISIBLE_LIMIT = 6
 PAUSED_MESSAGE = "本轮检索已暂停。你可以调整检索设置后重新提交。"
 VIEW_CHAT = "对话"
 VIEW_REPORTS = "报告"
+VIEW_SETTINGS = "设置"
 VIEW_ABOUT = "关于"
-SHELL_VIEWS = (VIEW_CHAT, VIEW_REPORTS, VIEW_ABOUT)
+SHELL_VIEWS = (VIEW_CHAT, VIEW_REPORTS, VIEW_SETTINGS, VIEW_ABOUT)
 
 CAPABILITY_CHIPS = [
     "小红书 · 知乎 · 贴吧 · 微博",
@@ -100,6 +106,13 @@ PLATFORM_NAMES = {
     "zhihu": "知乎",
     "tieba": "百度贴吧",
     "weibo": "微博",
+}
+
+PLATFORM_ICONS = {
+    "xhs": ("小", "#ff2442"),
+    "zhihu": ("知", "#1772f6"),
+    "tieba": ("贴", "#4e6ef2"),
+    "weibo": ("微", "#e6162d"),
 }
 
 RESEARCH_MODES: dict[str, dict[str, Any]] = {
@@ -851,6 +864,59 @@ def inject_design_system(dark: bool) -> None:
           max-width: 46rem;
           padding-top: 2rem;
         }}
+        .gf-platform-title {{
+          display: flex;
+          align-items: center;
+          gap: 0.6rem;
+          min-height: 2rem;
+          color: var(--ink);
+          font-family: var(--sans);
+          font-size: 1rem;
+        }}
+        .gf-platform-icon {{
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 1.7rem;
+          height: 1.7rem;
+          flex: 0 0 1.7rem;
+          border-radius: 0.48rem;
+          background: var(--platform-color);
+          color: #fff;
+          font-size: 0.78rem;
+          font-weight: 700;
+          line-height: 1;
+          box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
+        }}
+        .gf-auth-card-loading {{
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          gap: 0.62rem;
+          min-height: 2.42rem;
+          border: 1px solid var(--border);
+          border-radius: var(--radius-sm);
+          background: var(--surface);
+          color: var(--muted);
+          font-family: var(--sans);
+          font-size: 0.84rem;
+          font-weight: 600;
+        }}
+        .gf-auth-card-spinner {{
+          width: 0.95rem;
+          height: 0.95rem;
+          flex: 0 0 0.95rem;
+          border: 2px solid color-mix(in srgb, var(--muted) 28%, transparent);
+          border-top-color: var(--warm);
+          border-radius: 50%;
+          animation: gf-auth-spin 0.8s linear infinite;
+        }}
+        @keyframes gf-auth-spin {{
+          to {{ transform: rotate(360deg); }}
+        }}
+        @media (prefers-reduced-motion: reduce) {{
+          .gf-auth-card-spinner {{ animation: none; }}
+        }}
         .gf-top-nav {{
           display: flex;
           justify-content: flex-start;
@@ -1600,6 +1666,12 @@ def init_state() -> None:
     st.session_state.setdefault("pending_turn", None)
     st.session_state.setdefault("pending_correlation", None)
     st.session_state.setdefault("confirm_delete_session", None)
+    st.session_state.setdefault("research_mode", "标准调研")
+    st.session_state.setdefault("research_platforms_selected", ["xhs", "zhihu"])
+    st.session_state.setdefault("auth_statuses", {})
+    st.session_state.setdefault("auth_status_loaded", False)
+    st.session_state.setdefault("auth_status_checked_at", None)
+    st.session_state.setdefault("auth_status_error", None)
     get_conversation()
 
 
@@ -2426,48 +2498,84 @@ def render_history_rail(current: str, run_active: bool) -> None:
                 render_session_row(item, current, run_active)
 
 
-def render_research_settings() -> tuple[list[str], int, bool]:
-    st.markdown('<div class="gf-rail-label">检索设置</div>', unsafe_allow_html=True)
+def get_research_settings() -> tuple[list[str], int, bool]:
+    """Resolve the canonical per-browser-session research settings."""
 
+    mode = str(st.session_state.get("research_mode") or "标准调研")
+    if mode not in RESEARCH_MODES:
+        mode = "标准调研"
+        st.session_state["research_mode"] = mode
+    selected = list(st.session_state.get("research_platforms_selected") or [])
+    selected = [code for code in selected if code in PLATFORM_NAMES]
+    if not selected:
+        selected = ["xhs"]
+        st.session_state["research_platforms_selected"] = selected
+    cfg = RESEARCH_MODES[mode]
+    return selected, int(cfg["max_iterations"]), bool(cfg["deep_mode"])
+
+
+def _sync_research_mode() -> None:
+    mode = str(st.session_state.get("research_mode_segmented") or "标准调研")
+    st.session_state["research_mode"] = mode if mode in RESEARCH_MODES else "标准调研"
+
+
+def _sync_research_platforms() -> None:
+    selected = list(st.session_state.get("research_platforms_pills") or [])
+    selected = [code for code in selected if code in PLATFORM_NAMES]
+    if not selected:
+        selected = ["xhs"]
+        st.session_state["research_platforms_pills"] = selected
+    st.session_state["research_platforms_selected"] = selected
+
+
+def render_research_settings() -> tuple[list[str], int, bool]:
     mode_names = list(RESEARCH_MODES)
-    if "research_mode" not in st.session_state:
-        st.session_state["research_mode"] = "标准调研"
+    current_mode = str(st.session_state.get("research_mode") or "标准调研")
     if hasattr(st, "segmented_control"):
         mode = st.segmented_control(
             "检索深度",
             mode_names,
-            default=st.session_state["research_mode"],
+            default=current_mode,
             key="research_mode_segmented",
+            on_change=_sync_research_mode,
+            width="stretch",
+            persist_state="session",
         )
-        mode = mode or st.session_state["research_mode"]
+        mode = mode or current_mode
     else:
         mode = st.radio(
             "检索深度",
             mode_names,
-            index=mode_names.index(st.session_state["research_mode"]),
+            index=mode_names.index(current_mode),
             horizontal=True,
             key="research_mode_radio",
         )
     st.session_state["research_mode"] = mode
+    st.caption(RESEARCH_MODES[mode]["description"])
     resolved = render_platform_picker()
     cfg = RESEARCH_MODES[mode]
     return resolved, cfg["max_iterations"], cfg["deep_mode"]
 
 
 def render_platform_picker() -> list[str]:
-    st.markdown('<div class="gf-rail-label">检索平台</div>', unsafe_allow_html=True)
     default = st.session_state.get("research_platforms_selected") or ["xhs", "zhihu"]
     default = [code for code in default if code in PLATFORM_NAMES] or ["xhs", "zhihu"]
 
     if hasattr(st, "pills"):
+        pills_default = (
+            {"default": default}
+            if "research_platforms_pills" not in st.session_state
+            else {}
+        )
         selected = st.pills(
             "检索平台",
             options=list(PLATFORM_NAMES),
-            default=default,
             format_func=lambda code: PLATFORM_NAMES.get(code, code),
             selection_mode="multi",
             key="research_platforms_pills",
-            label_visibility="collapsed",
+            on_change=_sync_research_platforms,
+            persist_state="session",
+            **pills_default,
         )
         resolved = list(selected or default)
     else:
@@ -2576,43 +2684,114 @@ def _legacy_render_transcript() -> None:
                 )
 
 
-def render_auth_panel() -> None:
-    pending = st.session_state.get("pending_auth") or []
+def refresh_auth_status(*, active: bool, platforms: list[str] | None = None) -> bool:
+    """Fetch platform auth state on demand and merge it into session state."""
+
+    requested = list(platforms or PLATFORM_NAMES)
+    try:
+        response = httpx.post(
+            f"{BACKEND_URL}/api/auth/status",
+            json={"platforms": requested, "active": active},
+            timeout=180 if active else 30,
+        )
+        response.raise_for_status()
+        normalized = normalize_auth_results(response.json(), requested)
+    except Exception as exc:  # pragma: no cover - UI surface; backend may be down
+        st.session_state["auth_status_error"] = f"无法连接登录服务：{exc}"
+        st.session_state["auth_status_loaded"] = True
+        return False
+
+    statuses = dict(st.session_state.get("auth_statuses") or {})
+    statuses.update(normalized)
+    st.session_state["auth_statuses"] = statuses
+    st.session_state["auth_status_loaded"] = True
+    st.session_state["auth_status_checked_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    st.session_state["auth_status_error"] = None
+    return True
+
+
+def _complete_auth_recovery(platform: str) -> None:
+    """Clear a satisfied chat auth blocker and resume after the final login."""
+
+    pending = list(st.session_state.get("pending_auth") or [])
     if not pending:
         return
-    st.warning("需要先登录对应平台，本轮爬取才能继续。")
+    st.session_state["pending_auth"] = [
+        item for item in pending if item.get("platform") != platform
+    ]
+    if st.session_state["pending_auth"]:
+        return
+
+    pending_turn = st.session_state.get("pending_turn")
+    if pending_turn:
+        st.session_state["pending_turn"] = renew_turn_after_auth(pending_turn)
+    st.session_state["pending_prompt"] = st.session_state.pop("auth_query", None)
+    request_shell_view(VIEW_CHAT)
+
+
+def login_platform(platform: str) -> dict[str, Any] | None:
+    """Run one QR login, update its settings card, and recover a blocked chat."""
+
+    try:
+        response = httpx.post(f"{BACKEND_URL}/api/auth/login/{platform}", timeout=700)
+        response.raise_for_status()
+        result = response.json()
+        if not isinstance(result, dict):
+            raise TypeError("登录服务返回了无效结果")
+    except Exception as exc:  # pragma: no cover - UI surface
+        st.session_state["auth_status_error"] = f"{PLATFORM_NAMES.get(platform, platform)} 登录失败：{exc}"
+        return None
+
+    statuses = dict(st.session_state.get("auth_statuses") or {})
+    statuses[platform] = dict(result, platform=platform)
+    st.session_state["auth_statuses"] = statuses
+    st.session_state["auth_status_loaded"] = True
+    st.session_state["auth_status_checked_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    st.session_state["auth_status_error"] = None
+    if result.get("status") == "authenticated":
+        _complete_auth_recovery(platform)
+        st.toast(f"{PLATFORM_NAMES.get(platform, platform)} 已登录", icon=":material/check_circle:")
+    else:
+        st.session_state["auth_status_error"] = str(
+            result.get("message") or f"{PLATFORM_NAMES.get(platform, platform)} 登录未通过验证"
+        )
+    return result
+
+
+def render_auth_panel() -> None:
+    pending = list(st.session_state.get("pending_auth") or [])
+    if not pending:
+        return
+    st.warning(
+        "需要先登录对应平台，本轮爬取才能继续。",
+        icon=":material/lock:",
+    )
+    if st.button(
+        "在设置中管理平台账号",
+        key="open-auth-settings",
+        icon=":material/settings:",
+        width="content",
+    ):
+        request_shell_view(VIEW_SETTINGS)
+        st.rerun()
     for item in pending:
-        platform = item.get("platform", "unknown")
-        message = item.get("message", "")
-        col_a, col_b = st.columns([0.68, 0.32])
+        platform = str(item.get("platform") or "unknown")
+        name = PLATFORM_NAMES.get(platform, platform)
+        col_a, col_b = st.columns([0.68, 0.32], vertical_alignment="center")
         with col_a:
-            st.caption(f"{platform}: {item.get('status', '')} {message}")
+            presentation = auth_status_presentation(str(item.get("status") or "missing"))
+            st.markdown(f"**{name}**")
+            st.badge(presentation.label, color=presentation.color, icon=presentation.icon)
         with col_b:
-            if st.button(f"登录 {platform}", key=f"login-{platform}", use_container_width=True):
-                with st.spinner(f"等待 {platform} 登录…"):
-                    try:
-                        resp = httpx.post(f"{BACKEND_URL}/api/auth/login/{platform}", timeout=700)
-                        resp.raise_for_status()
-                        result = resp.json()
-                    except Exception as exc:  # pragma: no cover - UI surface
-                        st.error(f"{platform} 登录失败: {exc}")
-                    else:
-                        if result.get("status") == "authenticated":
-                            st.session_state["pending_auth"] = [
-                                a for a in pending if a.get("platform") != platform
-                            ]
-                            if not st.session_state["pending_auth"]:
-                                pending_turn = st.session_state.get("pending_turn")
-                                if pending_turn:
-                                    st.session_state["pending_turn"] = renew_turn_after_auth(
-                                        pending_turn
-                                    )
-                                st.session_state["pending_prompt"] = st.session_state.pop(
-                                    "auth_query", None
-                                )
-                            st.rerun()
-                        else:
-                            st.error(result.get("message", f"{platform} 登录未通过验证"))
+            if st.button(
+                f"登录{name}",
+                key=f"chat-login-{platform}",
+                icon=":material/login:",
+                width="stretch",
+            ):
+                with st.spinner(f"等待{name}登录…"):
+                    login_platform(platform)
+                st.rerun()
 
 
 def render_active_run() -> None:
@@ -3018,9 +3197,135 @@ def render_reports_view() -> None:
         with col_b:
             if st.button("打开", key=f"open-report-{sid}", use_container_width=True):
                 load_session(sid)
-                st.session_state["shell_view"] = VIEW_CHAT
+                request_shell_view(VIEW_CHAT)
                 st.rerun()
     st.markdown("</div>", unsafe_allow_html=True)
+
+
+def queue_auth_operation(operation: str, platform: str | None = None) -> None:
+    st.session_state["auth_operation"] = {
+        "operation": operation,
+        "platform": platform,
+    }
+
+
+def render_settings_view() -> None:
+    st.title("设置")
+    st.caption("调整每次研究使用的检索范围，并管理平台登录会话。")
+
+    with st.container(border=True):
+        st.markdown("### :material/tune: 检索设置")
+        st.caption("这些选择会在当前浏览器会话中保留，并用于之后发起的研究。")
+        render_research_settings()
+
+    with st.container(border=True):
+        pending_operation = st.session_state.pop("auth_operation", None)
+        if pending_operation is None and not st.session_state.get("auth_status_loaded"):
+            pending_operation = {"operation": "load", "platform": None}
+        header_col, action_col = st.columns([0.78, 0.22], vertical_alignment="center")
+        with header_col:
+            st.markdown("### :material/account_circle: 平台账号")
+            st.caption("快速检查只读取本地凭据；主动刷新会逐个平台打开浏览器验证会话。")
+        with action_col:
+            st.button(
+                "刷新状态",
+                key="refresh-auth-status",
+                icon=":material/refresh:",
+                width="stretch",
+                disabled=pending_operation is not None,
+                on_click=queue_auth_operation,
+                args=("refresh_all",),
+            )
+
+        error = st.session_state.get("auth_status_error")
+        if error:
+            st.error(str(error), icon=":material/error:")
+
+        checked_at = st.session_state.get("auth_status_checked_at")
+        if checked_at:
+            st.caption(f"最近检查：{checked_at}")
+
+        statuses = dict(st.session_state.get("auth_statuses") or {})
+        cards = st.columns(2)
+        for index, (platform, name) in enumerate(PLATFORM_NAMES.items()):
+            result = dict(
+                statuses.get(platform)
+                or {
+                    "platform": platform,
+                    "status": "probe_failed",
+                    "message": "尚未取得平台状态。",
+                }
+            )
+            status = str(result.get("status") or "probe_failed")
+            presentation = auth_status_presentation(status)
+            operation = str((pending_operation or {}).get("operation") or "")
+            operation_platform = (pending_operation or {}).get("platform")
+            is_refreshing = operation in {"load", "refresh_all"} or (
+                operation_platform == platform
+                and operation in {"refresh_one", "login"}
+            )
+            with cards[index % 2]:
+                with st.container(border=True, height=148):
+                    glyph, color = PLATFORM_ICONS[platform]
+                    st.markdown(
+                        '<div class="gf-platform-title">'
+                        f'<span class="gf-platform-icon" style="--platform-color:{color}" '
+                        f'aria-hidden="true">{glyph}</span><strong>{name}</strong></div>',
+                        unsafe_allow_html=True,
+                    )
+                    st.badge(
+                        presentation.label,
+                        color=presentation.color,
+                        icon=presentation.icon,
+                    )
+                    if is_refreshing:
+                        loading_label = (
+                            "等待登录完成…" if operation == "login" else "正在检查登录状态…"
+                        )
+                        st.markdown(
+                            '<div class="gf-auth-card-loading" role="status">'
+                            '<span class="gf-auth-card-spinner" aria-hidden="true"></span>'
+                            f"<span>{loading_label}</span></div>",
+                            unsafe_allow_html=True,
+                        )
+                    elif presentation.action is None:
+                        st.button(
+                            "暂不可用",
+                            key=f"settings-auth-{platform}",
+                            disabled=True,
+                            width="stretch",
+                        )
+                    elif presentation.action in {"登录", "重新登录"}:
+                        st.button(
+                            presentation.action,
+                            key=f"settings-auth-{platform}",
+                            icon=":material/login:",
+                            width="stretch",
+                            on_click=queue_auth_operation,
+                            args=("login", platform),
+                        )
+                    else:
+                        st.button(
+                            presentation.action,
+                            key=f"settings-auth-{platform}",
+                            icon=":material/refresh:",
+                            width="stretch",
+                            on_click=queue_auth_operation,
+                            args=("refresh_one", platform),
+                        )
+
+        if pending_operation:
+            operation = str(pending_operation.get("operation") or "")
+            platform = pending_operation.get("platform")
+            if operation == "load":
+                refresh_auth_status(active=False)
+            elif operation == "refresh_all":
+                refresh_auth_status(active=True)
+            elif operation == "login" and platform:
+                login_platform(str(platform))
+            elif operation == "refresh_one" and platform:
+                refresh_auth_status(active=True, platforms=[str(platform)])
+            st.rerun()
 
 
 def render_about_view() -> None:
@@ -3116,18 +3421,43 @@ def render_composer(run_active: bool) -> str | None:
     return None
 
 
+def request_shell_view(view: str) -> None:
+    if view in SHELL_VIEWS:
+        st.session_state["requested_shell_view"] = view
+
+
+def _sync_shell_view() -> None:
+    selected = st.session_state.get("shell_view_segmented")
+    if selected not in SHELL_VIEWS:
+        selected = st.session_state.get("shell_view_radio")
+    if selected in SHELL_VIEWS:
+        st.session_state["shell_view"] = selected
+
+
 def render_top_nav(run_active: bool) -> str:
+    requested_view = st.session_state.pop("requested_shell_view", None)
+    if requested_view in SHELL_VIEWS:
+        st.session_state["shell_view"] = requested_view
+        st.session_state["shell_view_segmented"] = requested_view
+        st.session_state["shell_view_radio"] = requested_view
     dark = bool(st.session_state.get("dark", False))
     nav_col, theme_col = st.columns([0.94, 0.06], vertical_alignment="center", gap="small")
     with nav_col:
         if hasattr(st, "segmented_control"):
+            nav_default = (
+                {"default": st.session_state.get("shell_view", VIEW_CHAT)}
+                if "shell_view_segmented" not in st.session_state
+                else {}
+            )
             view = st.segmented_control(
                 "导航",
                 list(SHELL_VIEWS),
-                default=st.session_state.get("shell_view", VIEW_CHAT),
                 key="shell_view_segmented",
+                on_change=_sync_shell_view,
                 label_visibility="collapsed",
                 disabled=run_active,
+                persist_state="session",
+                **nav_default,
             )
             view = view or st.session_state.get("shell_view", VIEW_CHAT)
         else:
@@ -3136,6 +3466,7 @@ def render_top_nav(run_active: bool) -> str:
                 list(SHELL_VIEWS),
                 key="shell_view_radio",
                 horizontal=True,
+                on_change=_sync_shell_view,
                 label_visibility="collapsed",
                 disabled=run_active,
             )
@@ -3155,8 +3486,9 @@ def render_top_nav(run_active: bool) -> str:
 
 
 def render_sidebar(view: str, run_active: bool) -> tuple[list[str], int, bool]:
+    platforms, max_iter, deep_mode = get_research_settings()
     if view != VIEW_CHAT:
-        return ["xhs", "zhihu"], 2, False
+        return platforms, max_iter, deep_mode
 
     with st.sidebar:
         st.markdown(
@@ -3166,13 +3498,7 @@ def render_sidebar(view: str, run_active: bool) -> tuple[list[str], int, bool]:
         render_backend_status_inline()
         st.write("")
 
-        platforms: list[str] = ["xhs", "zhihu"]
-        max_iter = 2
-        deep_mode = False
-
-        platforms, max_iter, deep_mode = render_research_settings()
-
-        if st.button("＋ 新对话", use_container_width=True, key="new_chat", disabled=run_active):
+        if st.button("＋ 新对话", width="stretch", key="new_chat", disabled=run_active):
             new_chat()
             st.rerun()
         render_history_rail(st.session_state["session_id"], run_active)
@@ -3196,6 +3522,9 @@ def main() -> None:
 
     if view == VIEW_REPORTS:
         render_reports_view()
+        return
+    if view == VIEW_SETTINGS:
+        render_settings_view()
         return
     if view == VIEW_ABOUT:
         render_about_view()
