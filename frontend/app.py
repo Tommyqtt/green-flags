@@ -27,8 +27,23 @@ from typing import Any
 
 import httpx
 import streamlit as st
+import streamlit.components.v1 as components
 
 try:
+    from frontend.conversation_tree import (
+        add_message,
+        attach_parent_id,
+        branch_user_edit,
+        ensure_tree,
+        export_payload,
+        find_user_parent_for_run,
+        from_flat_messages,
+        has_messages,
+        navigate_sibling,
+        new_tree,
+        prepare_regenerate,
+        visible_messages,
+    )
     from frontend.protocol import (
         PendingTurnState,
         apply_stream_event,
@@ -39,6 +54,20 @@ try:
         terminal_report,
     )
 except ModuleNotFoundError:  # pragma: no cover - direct Streamlit script launch
+    from conversation_tree import (  # type: ignore[no-redef]
+        add_message,
+        attach_parent_id,
+        branch_user_edit,
+        ensure_tree,
+        export_payload,
+        find_user_parent_for_run,
+        from_flat_messages,
+        has_messages,
+        navigate_sibling,
+        new_tree,
+        prepare_regenerate,
+        visible_messages,
+    )
     from protocol import (  # type: ignore[no-redef]
         PendingTurnState,
         apply_stream_event,
@@ -257,6 +286,9 @@ def _legacy_inject_design_system(dark: bool) -> None:
            collapsed-sidebar reopen control. Hide the rest of the chrome. */
         [data-testid="stHeader"] {{
           background: transparent !important;
+          height: 0 !important;
+          min-height: 0 !important;
+          overflow: visible !important;
         }}
         [data-testid="stToolbar"],
         [data-testid="stDecoration"],
@@ -284,11 +316,13 @@ def _legacy_inject_design_system(dark: bool) -> None:
           background: var(--surface) !important;
           color: var(--ink) !important;
           box-shadow: none !important;
+          filter: none !important;
         }}
         [data-testid="stExpandSidebarButton"] button,
         [data-testid="collapsedControl"] button {{
           visibility: visible !important;
           color: var(--ink) !important;
+          box-shadow: none !important;
         }}
 
         .block-container {{
@@ -345,18 +379,20 @@ def _legacy_inject_design_system(dark: bool) -> None:
           text-transform: uppercase;
         }}
         .gf-history-meta,
-        .gf-setting-summary {{
+        .gf-setting-summary,
+        .gf-setting-hint {{
           color: var(--muted);
           font-family: var(--mono);
           font-size: 0.64rem;
           line-height: 1.55;
           letter-spacing: 0.02em;
         }}
-        .gf-setting-summary {{
-          margin: 0.45rem 0 0;
-          padding: 0.55rem 0;
-          border-top: 1px solid var(--border);
-          border-bottom: 1px solid var(--border);
+        .gf-setting-summary,
+        .gf-setting-hint {{
+          margin: 0.35rem 0 0;
+          padding: 0;
+          border: none;
+          background: transparent;
         }}
 
         /* ── Homepage hero ── */
@@ -443,6 +479,17 @@ def _legacy_inject_design_system(dark: bool) -> None:
           letter-spacing: 0.14em;
           text-transform: uppercase;
           margin-bottom: 0.15rem;
+        }}
+        .gf-version-label {{
+          color: var(--muted);
+          font-family: var(--mono);
+          font-size: 0.72rem;
+          letter-spacing: 0.02em;
+          line-height: 2.2rem;
+          text-align: center;
+          white-space: nowrap;
+          margin: 0;
+          padding: 0;
         }}
         .gf-trace-line {{
           display: grid;
@@ -596,15 +643,34 @@ def inject_design_system(dark: bool) -> None:
           --ease: cubic-bezier(0.22, 1, 0.36, 1);
         }}
         .stApp {{
-          background: radial-gradient(circle at 50% 0%, {hero_glow}, transparent 34rem), var(--paper);
+          /* Keep glow below sticky chrome so it cannot halo the top bar. */
+          background: radial-gradient(circle at 50% 14rem, {hero_glow}, transparent 34rem), var(--paper);
           color: var(--ink);
           font-family: var(--sans);
         }}
-        [data-testid="stHeader"] {{ background: transparent !important; }}
+        /* Collapse header chrome so sticky top:0 matches the natural layout (no jump). */
+        [data-testid="stHeader"] {{
+          background: transparent !important;
+          height: 0 !important;
+          min-height: 0 !important;
+          border: none !important;
+          overflow: visible !important;
+        }}
         [data-testid="stToolbar"], [data-testid="stDecoration"], [data-testid="stStatusWidget"], #MainMenu, footer {{
           visibility: hidden;
           height: 0;
           min-height: 0;
+        }}
+        /* st.markdown(<style>) nodes still eat vertical gap — pull them out of flow. */
+        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > [data-testid="stElementContainer"]:has(style),
+        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > div:has(> style) {{
+          position: absolute !important;
+          width: 0 !important;
+          height: 0 !important;
+          margin: 0 !important;
+          padding: 0 !important;
+          overflow: hidden !important;
+          pointer-events: none !important;
         }}
         [data-testid="stExpandSidebarButton"], [data-testid="collapsedControl"] {{
           visibility: visible !important;
@@ -619,18 +685,49 @@ def inject_design_system(dark: bool) -> None:
           height: 2.35rem;
           border: 1px solid var(--border) !important;
           border-radius: var(--radius-sm) !important;
-          background: var(--surface-raised) !important;
+          background: var(--paper) !important;
           color: var(--ink) !important;
-          box-shadow: var(--shadow) !important;
+          box-shadow: none !important;
+          filter: none !important;
+          outline: none !important;
+          text-shadow: none !important;
+          opacity: 1 !important;
+        }}
+        [data-testid="stExpandSidebarButton"]::before,
+        [data-testid="stExpandSidebarButton"]::after,
+        [data-testid="collapsedControl"]::before,
+        [data-testid="collapsedControl"]::after {{
+          content: none !important;
+          display: none !important;
+          box-shadow: none !important;
+        }}
+        [data-testid="stExpandSidebarButton"] span,
+        [data-testid="collapsedControl"] span,
+        [data-testid="stExpandSidebarButton"] [data-testid="stIconMaterial"],
+        [data-testid="collapsedControl"] [data-testid="stIconMaterial"] {{
+          box-shadow: none !important;
+          filter: none !important;
+          text-shadow: none !important;
         }}
         [data-testid="stExpandSidebarButton"] button, [data-testid="collapsedControl"] button {{
           visibility: visible !important;
           color: var(--ink) !important;
+          box-shadow: none !important;
+          filter: none !important;
+        }}
+        /* Collapsed sidebar reopen chip sits over the sticky chrome — clear it. */
+        [data-testid="stAppViewContainer"]:has([data-testid="stSidebar"][aria-expanded="false"])
+          [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > div:has(.st-key-shell_view_segmented),
+        [data-testid="stAppViewContainer"]:has([data-testid="stSidebar"][aria-expanded="false"])
+          [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > div:has(.st-key-shell_view_radio),
+        [data-testid="stAppViewContainer"]:has([data-testid="stSidebar"][aria-expanded="false"])
+          [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > div:has(.st-key-shell_theme_toggle) {{
+          padding-left: 3.5rem;
         }}
         .block-container {{
           width: min(100%, 68rem);
           max-width: 68rem;
-          padding: 2rem 2rem 7.5rem;
+          padding: 2rem 2rem 5.5rem;
         }}
         [data-testid="stSidebar"] {{
           background: var(--surface);
@@ -672,18 +769,18 @@ def inject_design_system(dark: bool) -> None:
           letter-spacing: 0.12em;
           text-transform: uppercase;
         }}
-        .gf-history-meta, .gf-setting-summary {{
+        .gf-history-meta, .gf-setting-summary, .gf-setting-hint {{
           color: var(--muted);
           font-family: var(--sans);
           font-size: 0.76rem;
           line-height: 1.52;
         }}
-        .gf-setting-summary {{
-          margin: 0.55rem 0 0;
-          padding: 0.62rem 0.7rem;
-          border: 1px solid var(--border);
-          border-radius: var(--radius-sm);
-          background: var(--surface_soft);
+        .gf-setting-summary, .gf-setting-hint {{
+          margin: 0.4rem 0 0;
+          padding: 0;
+          border: none;
+          border-radius: 0;
+          background: transparent;
         }}
         .gf-hero {{
           display: grid;
@@ -757,7 +854,159 @@ def inject_design_system(dark: bool) -> None:
         .gf-top-nav {{
           display: flex;
           justify-content: flex-start;
-          margin: 0 auto 1.35rem;
+          margin: 0;
+        }}
+        /* Sticky shell chrome: transparent so the page background shows through. */
+        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > div:has(.st-key-shell_view_segmented),
+        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > div:has(.st-key-shell_view_radio),
+        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > div:has(.st-key-shell_theme_toggle) {{
+          position: sticky;
+          top: 0;
+          z-index: 200;
+          margin: -2rem -2rem 1rem;
+          padding: 0.85rem 0.85rem 0.85rem 2rem;
+          background: transparent !important;
+          background-color: transparent !important;
+          background-image: none !important;
+          border-bottom: none !important;
+          box-shadow: none !important;
+          filter: none !important;
+          backdrop-filter: none !important;
+          isolation: isolate;
+          overflow: visible;
+        }}
+        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > div:has(.st-key-shell_view_segmented)::before,
+        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > div:has(.st-key-shell_view_radio)::before,
+        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > div:has(.st-key-shell_theme_toggle)::before {{
+          content: none !important;
+          display: none !important;
+        }}
+        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > div:has(.st-key-shell_view_segmented) [data-testid="stHorizontalBlock"],
+        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > div:has(.st-key-shell_view_radio) [data-testid="stHorizontalBlock"],
+        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > div:has(.st-key-shell_theme_toggle) [data-testid="stHorizontalBlock"] {{
+          align-items: center !important;
+          gap: 0.75rem !important;
+        }}
+        [data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(.st-key-shell_view_segmented) > [data-testid="stColumn"],
+        [data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(.st-key-shell_view_radio) > [data-testid="stColumn"],
+        [data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(.st-key-shell_theme_toggle) > [data-testid="stColumn"] {{
+          margin-top: 0 !important;
+          margin-bottom: 0 !important;
+          display: flex !important;
+          flex-direction: column !important;
+          justify-content: center !important;
+          align-items: stretch !important;
+          min-height: 2.5rem;
+          height: 2.5rem;
+        }}
+        [data-testid="stMain"] .st-key-shell_view_segmented,
+        [data-testid="stMain"] .st-key-shell_view_radio,
+        [data-testid="stMain"] .st-key-shell_theme_toggle {{
+          margin: 0 !important;
+          padding: 0 !important;
+          height: 2.5rem !important;
+        }}
+        /* Theme icon chip — pinned to the far right of the sticky row. */
+        [data-testid="stMain"] [data-testid="stHorizontalBlock"]:has(.st-key-shell_theme_toggle) > [data-testid="stColumn"]:last-child {{
+          align-items: flex-end !important;
+          justify-content: center !important;
+        }}
+        [data-testid="stMain"] .st-key-shell_theme_toggle {{
+          display: flex !important;
+          justify-content: flex-end !important;
+          width: 100% !important;
+        }}
+        [data-testid="stMain"] .st-key-shell_theme_toggle [data-testid="stButton"] {{
+          width: 2.5rem !important;
+          margin-left: auto !important;
+        }}
+        [data-testid="stMain"] .st-key-shell_theme_toggle button {{
+          width: 2.5rem !important;
+          min-width: 2.5rem !important;
+          max-width: 2.5rem !important;
+          height: 2.5rem !important;
+          min-height: 2.5rem !important;
+          padding: 0 !important;
+          border: 1px solid var(--border) !important;
+          border-radius: var(--radius-sm) !important;
+          background: color-mix(in srgb, var(--surface) 82%, transparent) !important;
+          color: var(--ink) !important;
+          box-shadow: none !important;
+        }}
+        [data-testid="stMain"] .st-key-shell_theme_toggle button:hover {{
+          border-color: var(--focus) !important;
+          background: var(--surface_soft) !important;
+          color: var(--warm) !important;
+        }}
+        [data-testid="stMain"] .st-key-shell_theme_toggle button p,
+        [data-testid="stMain"] .st-key-shell_theme_toggle button [data-testid="stMarkdownContainer"] {{
+          display: none !important;
+        }}
+        [data-testid="stMain"] .st-key-shell_theme_toggle button [data-testid="stIconMaterial"],
+        [data-testid="stMain"] .st-key-shell_theme_toggle button span[data-testid="stIconMaterial"] {{
+          font-size: 1.2rem !important;
+          line-height: 1 !important;
+          margin: 0 !important;
+        }}
+        /* Icon-only message actions + conversation export chips. */
+        [data-testid="stChatMessage"] .stDownloadButton button,
+        [data-testid="stChatMessage"] .stButton > button,
+        .st-key-export_json button,
+        .st-key-export_md button {{
+          width: 2.35rem !important;
+          min-width: 2.35rem !important;
+          max-width: 2.35rem !important;
+          height: 2.35rem !important;
+          min-height: 2.35rem !important;
+          padding: 0 !important;
+          border: 1px solid var(--border) !important;
+          border-radius: var(--radius-sm) !important;
+          background: color-mix(in srgb, var(--surface) 82%, transparent) !important;
+          color: var(--ink) !important;
+          box-shadow: none !important;
+        }}
+        [data-testid="stChatMessage"] .stDownloadButton button:hover,
+        [data-testid="stChatMessage"] .stButton > button:hover,
+        .st-key-export_json button:hover,
+        .st-key-export_md button:hover {{
+          border-color: var(--focus) !important;
+          background: var(--surface_soft) !important;
+          color: var(--warm) !important;
+        }}
+        [data-testid="stChatMessage"] .stDownloadButton button p,
+        [data-testid="stChatMessage"] .stDownloadButton button [data-testid="stMarkdownContainer"],
+        [data-testid="stChatMessage"] .stButton > button p,
+        [data-testid="stChatMessage"] .stButton > button [data-testid="stMarkdownContainer"],
+        .st-key-export_json button p,
+        .st-key-export_json button [data-testid="stMarkdownContainer"],
+        .st-key-export_md button p,
+        .st-key-export_md button [data-testid="stMarkdownContainer"] {{
+          display: none !important;
+        }}
+        [data-testid="stChatMessage"] .stDownloadButton button [data-testid="stIconMaterial"],
+        [data-testid="stChatMessage"] .stButton > button [data-testid="stIconMaterial"],
+        .st-key-export_json button [data-testid="stIconMaterial"],
+        .st-key-export_md button [data-testid="stIconMaterial"] {{
+          font-size: 1.05rem !important;
+          line-height: 1 !important;
+          margin: 0 !important;
+        }}
+        [data-testid="stMain"] .st-key-shell_view_segmented [data-testid="stButtonGroup"],
+        [data-testid="stMain"] .st-key-shell_view_radio {{
+          margin: 0 !important;
+          height: 2.5rem !important;
+        }}
+        [data-testid="stMain"] .st-key-shell_view_segmented [data-testid="stButtonGroup"] button {{
+          min-height: 2.5rem !important;
+          height: 2.5rem !important;
+        }}
+        @media (max-width: 768px) {{
+          [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > div:has(.st-key-shell_view_segmented),
+          [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > div:has(.st-key-shell_view_radio),
+          [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > div:has(.st-key-shell_theme_toggle) {{
+            margin: -1.25rem -1rem 0.85rem;
+            padding: 0.85rem 1rem 0.75rem;
+          }}
         }}
         .gf-backend-inline {{
           margin-top: 0.35rem;
@@ -816,6 +1065,30 @@ def inject_design_system(dark: bool) -> None:
           font-weight: 600;
           letter-spacing: 0.12em;
           text-transform: uppercase;
+        }}
+        .gf-version-label {{
+          color: var(--muted);
+          font-family: var(--mono);
+          font-size: 0.72rem;
+          letter-spacing: 0.02em;
+          line-height: 2.2rem;
+          text-align: center;
+          white-space: nowrap;
+          margin: 0;
+          padding: 0;
+        }}
+        /* Keep version chevrons visible inside narrow tertiary chips. */
+        div[class*="st-key-ver-prev"] button,
+        div[class*="st-key-ver-next"] button {{
+          min-width: 2.1rem !important;
+          padding: 0 0.35rem !important;
+          justify-content: center !important;
+          color: var(--ink) !important;
+        }}
+        div[class*="st-key-ver-prev"] button svg,
+        div[class*="st-key-ver-next"] button svg {{
+          fill: currentColor !important;
+          opacity: 1 !important;
         }}
         .gf-trace-line {{
           display: grid;
@@ -930,23 +1203,178 @@ def inject_design_system(dark: bool) -> None:
           border-color: var(--focus) !important;
           box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 20%, transparent) !important;
         }}
+        /*
+          sticky/fixed-inside-stMain both fail to keep a footer visible while
+          content above scrolls (stMain is the scroll container). Pin to the
+          viewport with --gf-main-* set by pin_composer_dock().
+        */
+        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] {{
+          padding-bottom: 11.5rem !important;
+        }}
+        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > div:has([data-testid="stForm"]) {{
+          position: fixed !important;
+          left: calc(var(--gf-main-left, 0px) + 1.35rem) !important;
+          width: calc(var(--gf-main-width, 100vw) - 2.7rem) !important;
+          right: auto !important;
+          bottom: calc(var(--gf-main-bottom, 0px) + 1.45rem) !important;
+          top: auto !important;
+          z-index: 1000 !important;
+          max-width: none !important;
+          margin: 0 !important;
+          padding: 2.5rem 0 0 !important;
+          background: transparent !important;
+          isolation: isolate;
+          pointer-events: none;
+          box-sizing: border-box !important;
+        }}
+        [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > div:has([data-testid="stForm"])::before {{
+          content: "";
+          position: absolute;
+          left: -0.15rem;
+          right: -0.15rem;
+          top: 0;
+          height: 2.5rem;
+          pointer-events: none;
+          z-index: 0;
+          background: linear-gradient(
+            to bottom,
+            transparent 0%,
+            color-mix(in srgb, var(--paper) 42%, transparent) 38%,
+            color-mix(in srgb, var(--paper) 88%, transparent) 72%,
+            var(--paper) 100%
+          );
+        }}
         [data-testid="stForm"] {{
-          position: sticky;
-          bottom: 1rem;
-          z-index: 20;
-          padding: 0.58rem;
-          border: 1px solid var(--border) !important;
-          border-radius: var(--radius) !important;
-          background: var(--surface-raised);
-          box-shadow: var(--shadow) !important;
+          position: relative !important;
+          bottom: auto !important;
+          z-index: 1;
+          margin: 0 auto !important;
+          max-width: 68rem;
+          padding: 0.85rem 1rem 0.75rem;
+          border: 1px solid color-mix(in srgb, var(--border) 88%, transparent) !important;
+          border-radius: 1.35rem !important;
+          background: var(--surface-raised) !important;
+          box-shadow: 0 10px 36px rgba(20, 18, 15, 0.18) !important;
+          pointer-events: auto;
         }}
         [data-testid="stForm"] [data-testid="stHorizontalBlock"] {{
-          align-items: end;
-          gap: 0.55rem;
+          align-items: flex-end !important;
+          gap: 0.65rem !important;
         }}
-        [data-testid="stForm"] .stFormSubmitButton > button, [data-testid="stForm"] .stButton > button {{
-          min-height: 5.3rem;
+        [data-testid="stForm"] .stTextArea {{
+          margin-bottom: 0 !important;
+        }}
+        [data-testid="stForm"] .stTextArea [data-baseweb="textarea"],
+        [data-testid="stForm"] .stTextArea [data-baseweb="base-input"],
+        [data-testid="stForm"] .stTextArea > div {{
+          border: none !important;
+          background: transparent !important;
+          box-shadow: none !important;
+        }}
+        [data-testid="stForm"] .stTextArea textarea {{
+          min-height: 4.6rem !important;
+          max-height: 14rem !important;
+          padding: 0.35rem 0.15rem !important;
+          border: none !important;
+          border-radius: 0 !important;
+          background: transparent !important;
+          box-shadow: none !important;
+          line-height: 1.55 !important;
+          resize: vertical !important;
+        }}
+        [data-testid="stForm"] .stTextArea textarea:focus {{
+          border: none !important;
+          box-shadow: none !important;
+          outline: none !important;
+        }}
+        [data-testid="stForm"] .stFormSubmitButton {{
+          display: flex !important;
+          justify-content: flex-end !important;
+        }}
+        [data-testid="stForm"] .stFormSubmitButton > button,
+        [data-testid="stForm"] .stButton > button {{
+          min-height: 2.7rem !important;
+          height: 2.7rem !important;
+          padding: 0 1.35rem !important;
+          border-radius: 999px !important;
           text-align: center;
+          font-weight: 600 !important;
+        }}
+        /* ChatGPT-style inline edit card (inside the user bubble).
+           Exclude *-actions* — that key shares the prefix and was getting a second border. */
+        div[class*="st-key-gf-inline-edit-"]:not([class*="gf-inline-edit-actions"]) {{
+          margin: 0.1rem 0 0.25rem !important;
+          padding: 0.45rem 0.65rem 0.5rem !important;
+          border: 1px solid color-mix(in srgb, var(--border) 88%, transparent) !important;
+          border-radius: 0.85rem !important;
+          background: var(--surface-raised) !important;
+          box-shadow: none !important;
+        }}
+        div[class*="st-key-gf-inline-edit-"]:not([class*="gf-inline-edit-actions"]) .stTextArea {{
+          margin-bottom: 0.2rem !important;
+        }}
+        div[class*="st-key-gf-inline-edit-"]:not([class*="gf-inline-edit-actions"]) .stTextArea [data-baseweb="textarea"],
+        div[class*="st-key-gf-inline-edit-"]:not([class*="gf-inline-edit-actions"]) .stTextArea [data-baseweb="base-input"],
+        div[class*="st-key-gf-inline-edit-"]:not([class*="gf-inline-edit-actions"]) .stTextArea > div {{
+          border: none !important;
+          background: transparent !important;
+          box-shadow: none !important;
+          min-height: 0 !important;
+        }}
+        div[class*="st-key-gf-inline-edit-"]:not([class*="gf-inline-edit-actions"]) .stTextArea textarea {{
+          /* Beat the global 5.3rem min-height so height= can hug the text. */
+          min-height: 0 !important;
+          max-height: 12rem !important;
+          padding: 0.15rem 0.05rem !important;
+          border: none !important;
+          border-radius: 0 !important;
+          background: transparent !important;
+          box-shadow: none !important;
+          color: var(--ink) !important;
+          line-height: 1.45 !important;
+          resize: none !important;
+          overflow-y: auto !important;
+        }}
+        div[class*="st-key-gf-inline-edit-"]:not([class*="gf-inline-edit-actions"]) .stTextArea textarea:focus {{
+          border: none !important;
+          box-shadow: none !important;
+          outline: none !important;
+        }}
+        /* Pack 取消 / 发送 to the bottom-right, side by side — no extra frame. */
+        div[class*="st-key-gf-inline-edit-actions"] {{
+          display: flex !important;
+          justify-content: flex-end !important;
+          margin-top: 0.15rem !important;
+          padding: 0 !important;
+          border: none !important;
+          background: transparent !important;
+          box-shadow: none !important;
+        }}
+        div[class*="st-key-gf-inline-edit-actions"] [data-testid="stHorizontalBlock"] {{
+          width: auto !important;
+          max-width: 100% !important;
+          margin-left: auto !important;
+          gap: 0.4rem !important;
+          justify-content: flex-end !important;
+          border: none !important;
+          background: transparent !important;
+        }}
+        div[class*="st-key-gf-inline-edit-actions"] [data-testid="stColumn"] {{
+          flex: 0 0 auto !important;
+          width: auto !important;
+          min-width: 0 !important;
+          border: none !important;
+          background: transparent !important;
+        }}
+        div[class*="st-key-gf-inline-edit-actions"] .stButton > button {{
+          min-height: 2.1rem !important;
+          height: 2.1rem !important;
+          min-width: 2.1rem !important;
+          width: auto !important;
+          padding: 0 0.85rem !important;
+          border-radius: 999px !important;
+          font-weight: 600 !important;
+          white-space: nowrap !important;
         }}
         [data-testid="stExpander"] {{
           border: 1px solid var(--border);
@@ -962,7 +1390,7 @@ def inject_design_system(dark: bool) -> None:
         }}
         hr {{ border-color: var(--border); }}
         @media (max-width: 760px) {{
-          .block-container {{ padding: 1.25rem 1rem 7rem; }}
+          .block-container {{ padding: 1.25rem 1rem 5rem; }}
           .gf-hero {{
             padding-top: 2.1rem;
             text-align: left;
@@ -970,12 +1398,26 @@ def inject_design_system(dark: bool) -> None:
           }}
           .gf-hero h1 {{ font-size: 2.25rem; }}
           .gf-chips {{ justify-content: flex-start; }}
+          [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] {{
+            padding-bottom: 12.5rem !important;
+          }}
+          [data-testid="stMainBlockContainer"] > [data-testid="stVerticalBlock"] > div:has([data-testid="stForm"]) {{
+            left: calc(var(--gf-main-left, 0px) + 0.9rem) !important;
+            width: calc(var(--gf-main-width, 100vw) - 1.8rem) !important;
+            bottom: calc(var(--gf-main-bottom, 0px) + 1.1rem) !important;
+            padding-top: 2.1rem !important;
+          }}
+          [data-testid="stForm"] {{
+            border-radius: 1.1rem !important;
+            padding: 0.8rem 0.85rem 0.75rem;
+          }}
           [data-testid="stForm"] [data-testid="stHorizontalBlock"] {{
             flex-direction: column;
-            align-items: stretch;
+            align-items: stretch !important;
           }}
           [data-testid="stForm"] .stFormSubmitButton > button, [data-testid="stForm"] .stButton > button {{
-            min-height: 2.65rem;
+            min-height: 2.65rem !important;
+            width: 100% !important;
           }}
         }}
         </style>
@@ -1064,14 +1506,93 @@ def inject_design_system(dark: bool) -> None:
 
 
 # ── State ────────────────────────────────────────────────────────────────────
+def _query_flag(name: str) -> bool | None:
+    if name not in st.query_params:
+        return None
+    raw = st.query_params.get(name)
+    if isinstance(raw, list):
+        raw = raw[0] if raw else ""
+    text = str(raw).strip().lower()
+    if text in {"1", "true", "yes", "on"}:
+        return True
+    if text in {"0", "false", "no", "off"}:
+        return False
+    return None
+
+
+def _query_str(name: str) -> str | None:
+    if name not in st.query_params:
+        return None
+    raw = st.query_params.get(name)
+    if isinstance(raw, list):
+        raw = raw[0] if raw else ""
+    text = str(raw).strip()
+    return text or None
+
+
+def sync_dark_persistence() -> None:
+    """Keep ?dark=1 in sync with session so refresh restores the theme."""
+    dark = bool(st.session_state.get("dark", False))
+    current = _query_flag("dark")
+    if dark and current is not True:
+        st.query_params["dark"] = "1"
+    elif not dark and "dark" in st.query_params:
+        del st.query_params["dark"]
+
+
+def sync_session_url() -> None:
+    """Keep ?s=<session_id> in sync so refresh reopens the active chat."""
+    sid = str(st.session_state.get("session_id") or "").strip()
+    has_chat = has_messages(get_conversation())
+    current = _query_str("s")
+    if has_chat and sid:
+        if current != sid:
+            st.query_params["s"] = sid
+    elif current and not has_chat:
+        del st.query_params["s"]
+
+
+def restore_session_from_url() -> None:
+    """Hydrate conversation from ?s= once per browser tab lifetime."""
+    if st.session_state.get("_session_url_restored"):
+        return
+    st.session_state["_session_url_restored"] = True
+    sid = _query_str("s")
+    if not sid:
+        return
+    if st.session_state.get("active_run"):
+        return
+    load_session(sid, update_url=False)
+
+
+def get_conversation() -> dict[str, Any]:
+    """ChatGPT-style mapping tree; migrates legacy flat ``messages`` lists."""
+    tree = ensure_tree(st.session_state.get("conversation"))
+    if not has_messages(tree) and st.session_state.get("messages"):
+        tree = from_flat_messages(list(st.session_state.get("messages") or []))
+    st.session_state["conversation"] = tree
+    # Keep a linearized mirror for any leftover readers / exports.
+    st.session_state["messages"] = visible_messages(tree)
+    return tree
+
+
+def set_conversation(tree: dict[str, Any]) -> None:
+    st.session_state["conversation"] = tree
+    st.session_state["messages"] = visible_messages(tree)
+
+
 def init_state() -> None:
     st.session_state.setdefault("session_id", f"gf-{uuid.uuid4().hex[:8]}")
     st.session_state.setdefault("topic_id", None)
+    st.session_state.setdefault("conversation", new_tree())
     st.session_state.setdefault("messages", [])
-    st.session_state.setdefault("dark", False)
+    if "dark" not in st.session_state:
+        # Restore from URL so browser refresh keeps the chosen theme.
+        st.session_state["dark"] = _query_flag("dark") is True
     st.session_state.setdefault("appearance_dark_toggle", st.session_state["dark"])
     st.session_state.setdefault("shell_view", VIEW_CHAT)
     st.session_state.setdefault("composer_pending", "")
+    st.session_state.setdefault("editing_node_id", None)
     st.session_state.setdefault("pending_auth", [])
     st.session_state.setdefault("pending_request", None)
     st.session_state.setdefault("auth_query", None)
@@ -1079,16 +1600,16 @@ def init_state() -> None:
     st.session_state.setdefault("pending_turn", None)
     st.session_state.setdefault("pending_correlation", None)
     st.session_state.setdefault("confirm_delete_session", None)
-
-
-def sync_dark_toggle() -> None:
-    st.session_state["dark"] = bool(st.session_state.get("appearance_dark_toggle", False))
+    get_conversation()
 
 
 def preserve_dark_state() -> bool:
-    dark = bool(st.session_state.get("dark", False))
-    st.session_state["appearance_dark_toggle"] = dark
-    return dark
+    return bool(st.session_state.get("dark", False))
+
+
+def toggle_dark_mode() -> None:
+    st.session_state["dark"] = not bool(st.session_state.get("dark", False))
+    sync_dark_persistence()
 
 
 def inject_button_state_overrides() -> None:
@@ -1193,7 +1714,9 @@ def new_chat() -> None:
     dark = preserve_dark_state()
     st.session_state["session_id"] = f"gf-{uuid.uuid4().hex[:8]}"
     st.session_state["topic_id"] = None
-    st.session_state["messages"] = []
+    set_conversation(new_tree())
+    st.session_state["editing_node_id"] = None
+    st.session_state["regenerate_pending"] = None
     st.session_state["pending_auth"] = []
     st.session_state["pending_request"] = None
     st.session_state["auth_query"] = None
@@ -1202,7 +1725,8 @@ def new_chat() -> None:
     st.session_state["pending_correlation"] = None
     st.session_state["confirm_delete_session"] = None
     st.session_state["dark"] = dark
-    st.session_state["appearance_dark_toggle"] = dark
+    sync_dark_persistence()
+    sync_session_url()
 
 
 # ── Backend I/O ──────────────────────────────────────────────────────────────
@@ -1225,22 +1749,64 @@ def api_delete(path: str) -> bool:
         return False
 
 
-def load_session(session_id: str) -> None:
+def api_patch(path: str, body: dict[str, Any]) -> bool:
+    try:
+        response = httpx.patch(f"{BACKEND_URL}{path}", json=body, timeout=15)
+        response.raise_for_status()
+        return True
+    except Exception:  # pragma: no cover - UI surface; backend may be down
+        return False
+
+
+def persist_conversation() -> None:
+    """Save the ChatGPT-style tree so refresh keeps branches."""
+    tree = get_conversation()
+    if not has_messages(tree):
+        return
+    sid = str(st.session_state.get("session_id") or "").strip()
+    if not sid:
+        return
+    api_patch(
+        f"/api/sessions/{sid}",
+        {
+            "conversation": {
+                "mapping": tree.get("mapping") or {},
+                "current_node": tree.get("current_node"),
+            }
+        },
+    )
+
+
+def load_session(session_id: str, *, update_url: bool = True) -> None:
     detail = api_get(f"/api/sessions/{session_id}")
     if not detail:
         st.toast("无法加载该会话", icon="⚠️")
+        if _query_str("s") == session_id:
+            del st.query_params["s"]
         return
     st.session_state["session_id"] = session_id
     st.session_state["topic_id"] = detail.get("topic_id")
-    st.session_state["messages"] = [
-        {"role": msg["role"], "content": msg["content"]}
-        for msg in detail.get("messages", [])
-        if msg.get("content")
-    ]
+    conversation = detail.get("conversation")
+    if conversation:
+        set_conversation(ensure_tree(conversation))
+    else:
+        set_conversation(
+            from_flat_messages(
+                [
+                    {"role": msg["role"], "content": msg["content"]}
+                    for msg in detail.get("messages", [])
+                    if msg.get("content")
+                ]
+            )
+        )
+    st.session_state["editing_node_id"] = None
+    st.session_state["regenerate_pending"] = None
     st.session_state["pending_auth"] = []
     st.session_state["pending_request"] = None
     st.session_state["pending_turn"] = None
     st.session_state["pending_correlation"] = None
+    if update_url:
+        sync_session_url()
 
 
 def trace_line(event_type: str, payload: dict[str, Any]) -> str | None:
@@ -1342,7 +1908,11 @@ def start_chat_run(
     platforms: list[str],
     max_iter: int,
     deep_mode: bool,
+    *,
+    reuse_user_message: bool = False,
+    assistant_parent_id: str | None = None,
 ) -> None:
+    tree = get_conversation()
     pending_turn = st.session_state.get("pending_turn")
     reconnecting = bool(
         pending_turn
@@ -1358,6 +1928,7 @@ def start_chat_run(
         and pending_turn.get("user_message_recorded")
     )
     if not reconnecting and not prepared_auth_retry:
+        # New source_turn_id so the backend claims a fresh envelope (no terminal replay).
         pending_turn = new_pending_turn(
             query=query,
             session_id=st.session_state["session_id"],
@@ -1379,9 +1950,24 @@ def start_chat_run(
         name=f"greenflags-{pending_turn['session_id']}",
         daemon=True,
     )
-    if not pending_turn.get("user_message_recorded"):
-        st.session_state["messages"].append({"role": "user", "content": query})
+
+    parent_id = assistant_parent_id
+    if parent_id is None:
+        parent_id = find_user_parent_for_run(tree, query) if reuse_user_message else None
+    if parent_id is None:
+        # New user turn under the current leaf (root or latest assistant).
+        parent_id = add_message(
+            tree,
+            attach_parent_id(tree),
+            {"role": "user", "content": query},
+        )
         pending_turn["user_message_recorded"] = True
+    else:
+        pending_turn["user_message_recorded"] = True
+        tree["current_node"] = parent_id
+    set_conversation(tree)
+    st.session_state["editing_node_id"] = None
+
     st.session_state["active_run"] = {
         "payload": payload,
         "query": query,
@@ -1403,6 +1989,7 @@ def start_chat_run(
         "error": None,
         "network_error": None,
         "conflict": False,
+        "assistant_parent_id": parent_id,
     }
     thread.start()
 
@@ -1506,20 +2093,34 @@ def finish_active_run(job: dict[str, Any]) -> None:
             markdown = "（本轮未生成报告）"
             downloadable = False
             retryable = True
-        st.session_state["messages"].append(
+        tree = get_conversation()
+        parent_id = job.get("assistant_parent_id") or find_user_parent_for_run(
+            tree, str(job.get("query") or "")
+        )
+        if parent_id is None:
+            parent_id = attach_parent_id(tree)
+        add_message(
+            tree,
+            parent_id,
             {
                 "role": "assistant",
                 "content": markdown,
                 "downloadable": downloadable,
                 "retryable": retryable,
                 "query": job.get("query"),
+                "platforms": list((job.get("payload") or {}).get("options", {}).get("platforms") or []),
+                "max_iterations": (job.get("payload") or {}).get("options", {}).get("max_iterations"),
+                "deep_mode": bool((job.get("payload") or {}).get("options", {}).get("deep_mode")),
                 "trace": [] if report.get("chitchat") else list(job.get("trace_lines") or []),
-            }
+            },
         )
+        set_conversation(tree)
         if state is PendingTurnState.DISCONNECTED_RETRYABLE:
             st.session_state["pending_turn"] = turn
         else:
             st.session_state["pending_turn"] = None
+        persist_conversation()
+    sync_session_url()
     st.session_state["active_run"] = None
 
 
@@ -1556,7 +2157,7 @@ def delete_session_action(session_id: str) -> None:
             new_chat()
     st.session_state["confirm_delete_session"] = None
     st.session_state["dark"] = dark
-    st.session_state["appearance_dark_toggle"] = dark
+    sync_dark_persistence()
 
 
 def export_transcript_markdown(messages: list[dict[str, Any]]) -> str:
@@ -1567,6 +2168,171 @@ def export_transcript_markdown(messages: list[dict[str, Any]]) -> str:
         if content:
             parts.extend([f"## {role}", "", content, ""])
     return "\n".join(parts).strip() + "\n"
+
+
+def queue_regenerate(node_id: str) -> None:
+    """Regenerate: new assistant sibling under the same user parent (ChatGPT tree).
+
+    - Disconnect/auth-retryable turns keep ``source_turn_id`` (safe reconnect).
+    - Completed/failed turns mint a new ``source_turn_id`` so the graph runs again.
+    """
+    tree = get_conversation()
+    if node_id not in tree["mapping"]:
+        return
+    try:
+        query, parent_id, meta = prepare_regenerate(tree, node_id)
+    except ValueError:
+        return
+    set_conversation(tree)
+
+    pending = st.session_state.get("pending_turn")
+    reconnect = bool(
+        pending
+        and pending.get("query") == query
+        and pending.get("session_id") == st.session_state.get("session_id")
+        and PendingTurnState(pending["state"]) is PendingTurnState.DISCONNECTED_RETRYABLE
+    )
+    if not reconnect:
+        st.session_state["pending_turn"] = None
+        st.session_state["pending_correlation"] = None
+
+    persist_conversation()
+    sync_session_url()
+    st.session_state["editing_node_id"] = None
+    st.session_state["regenerate_pending"] = {
+        "query": query,
+        "reuse_user_message": True,
+        "assistant_parent_id": parent_id,
+        "platforms": list(meta.get("platforms") or []),
+        "max_iterations": meta.get("max_iterations"),
+        "deep_mode": meta.get("deep_mode"),
+    }
+
+
+def edit_area_height(text: str) -> int:
+    """Size the inline editor close to the original message height."""
+    content = str(text or "")
+    newline_lines = content.count("\n") + 1 if content else 1
+    # Rough wrap estimate for long single-line prompts in the chat column.
+    wrap_lines = max(1, (len(content) + 47) // 48) if content else 1
+    lines = max(newline_lines, wrap_lines)
+    return int(min(200, max(68, 36 + lines * 26)))
+
+
+def queue_edit(node_id: str) -> None:
+    """Enter ChatGPT-style inline edit on a user message bubble."""
+    tree = get_conversation()
+    node = tree["mapping"].get(node_id)
+    if not node or not node.get("message") or node["message"].get("role") != "user":
+        return
+    content = str(node["message"].get("content") or "")
+    st.session_state["editing_node_id"] = node_id
+    st.session_state[f"edit-area-{node_id}"] = content
+    st.session_state.pop("edit_submit_query", None)
+    st.session_state["regenerate_pending"] = None
+
+
+def cancel_edit() -> None:
+    node_id = st.session_state.get("editing_node_id")
+    if node_id:
+        st.session_state.pop(f"edit-area-{node_id}", None)
+    st.session_state["editing_node_id"] = None
+    st.session_state.pop("edit_submit_query", None)
+
+
+def inject_edit_outside_click() -> None:
+    """Click outside the inline edit card (or Escape) cancels editing."""
+    if not st.session_state.get("editing_node_id"):
+        return
+    components.html(
+        """
+        <script>
+        (function () {
+          const doc = window.parent.document;
+          function isInsideEdit(target) {
+            if (!target || !target.closest) return false;
+            const card = target.closest('[class*="st-key-gf-inline-edit-"]');
+            return Boolean(card);
+          }
+          function clickCancel() {
+            const btn = doc.querySelector('[class*="st-key-edit-cancel"] button');
+            if (btn) btn.click();
+          }
+          if (!doc.__gfEditOutsideBound) {
+            doc.__gfEditOutsideBound = true;
+            doc.addEventListener(
+              "mousedown",
+              function (e) {
+                const editCard = doc.querySelector(
+                  '[class*="st-key-gf-inline-edit-"]:not([class*="gf-inline-edit-actions"])'
+                );
+                if (!editCard) return;
+                if (isInsideEdit(e.target)) return;
+                clickCancel();
+              },
+              true
+            );
+            doc.addEventListener(
+              "keydown",
+              function (e) {
+                if (e.key !== "Escape") return;
+                const editCard = doc.querySelector(
+                  '[class*="st-key-gf-inline-edit-"]:not([class*="gf-inline-edit-actions"])'
+                );
+                if (!editCard) return;
+                clickCancel();
+              },
+              true
+            );
+          }
+        })();
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
+
+
+def apply_edit_and_run(
+    query: str,
+    platforms: list[str],
+    max_iter: int,
+    deep_mode: bool,
+) -> None:
+    """On send while editing: branch a new user sibling, then run the agent."""
+    node_id = st.session_state.get("editing_node_id")
+    tree = get_conversation()
+    if not node_id or node_id not in tree["mapping"]:
+        start_chat_run(query, platforms, max_iter, deep_mode)
+        return
+    st.session_state["pending_turn"] = None
+    st.session_state["pending_correlation"] = None
+    new_user_id = branch_user_edit(tree, node_id, query)
+    set_conversation(tree)
+    persist_conversation()
+    sync_session_url()
+    st.session_state.pop(f"edit-area-{node_id}", None)
+    st.session_state["editing_node_id"] = None
+    start_chat_run(
+        query,
+        platforms,
+        max_iter,
+        deep_mode,
+        reuse_user_message=True,
+        assistant_parent_id=new_user_id,
+    )
+
+
+def conversation_export_payload(messages: list[dict[str, Any]] | None = None) -> str:
+    tree = get_conversation()
+    payload = export_payload(
+        tree,
+        session_id=st.session_state.get("session_id"),
+        topic_id=st.session_state.get("topic_id"),
+    )
+    if messages is not None:
+        payload["messages"] = messages
+    return json.dumps(payload, ensure_ascii=False, indent=2)
 
 
 def render_connection_banner() -> None:
@@ -1683,15 +2449,8 @@ def render_research_settings() -> tuple[list[str], int, bool]:
             key="research_mode_radio",
         )
     st.session_state["research_mode"] = mode
-    st.caption(RESEARCH_MODES[mode]["description"])
     resolved = render_platform_picker()
     cfg = RESEARCH_MODES[mode]
-    platform_text = "、".join(PLATFORM_NAMES.get(code, code) for code in resolved)
-    depth_hint = "多轮深挖" if cfg["deep_mode"] else f"{cfg['max_iterations']} 轮检索"
-    st.markdown(
-        f'<div class="gf-setting-summary">将在 {platform_text} 上做{mode}（{depth_hint}）。</div>',
-        unsafe_allow_html=True,
-    )
     return resolved, cfg["max_iterations"], cfg["deep_mode"]
 
 
@@ -1728,8 +2487,6 @@ def render_platform_picker() -> list[str]:
 
     resolved = resolved or ["xhs"]
     st.session_state["research_platforms_selected"] = resolved
-    platform_text = "、".join(PLATFORM_NAMES.get(code, code) for code in resolved)
-    st.caption(f"将检索：{platform_text}")
     return resolved
 
 
@@ -2019,15 +2776,68 @@ def render_home() -> None:
 
 
 def render_transcript() -> None:
-    messages = st.session_state["messages"]
+    tree = get_conversation()
+    messages = visible_messages(tree)
+    run_active = bool(st.session_state.get("active_run")) and not (
+        st.session_state.get("active_run") or {}
+    ).get("finished")
+    editing_id = st.session_state.get("editing_node_id")
+
     for idx, msg in enumerate(messages):
         role = msg["role"]
+        node_id = str(msg.get("id") or idx)
         avatar = USER_AVATAR if role == "user" else AGENT_AVATAR
         label = "YOU" if role == "user" else "GREEN FLAGS"
-        is_last = idx == len(messages) - 1
+        is_leaf = bool(msg.get("is_leaf"))
+        sibling_index = int(msg.get("sibling_index") or 1)
+        sibling_count = int(msg.get("sibling_count") or 1)
         with st.chat_message(role, avatar=avatar):
             st.markdown(f'<div class="gf-role">{label}</div>', unsafe_allow_html=True)
-            st.markdown(msg["content"])
+            is_editing = editing_id == node_id and role == "user" and not run_active
+            if is_editing:
+                draft_text = str(
+                    st.session_state.get(f"edit-area-{node_id}")
+                    or msg.get("content")
+                    or ""
+                )
+                edit_box = st.container(key=f"gf-inline-edit-{node_id}")
+                with edit_box:
+                    st.text_area(
+                        "编辑消息",
+                        key=f"edit-area-{node_id}",
+                        height=edit_area_height(draft_text),
+                        label_visibility="collapsed",
+                        placeholder="编辑这条消息…",
+                    )
+                    actions = st.container(key=f"gf-inline-edit-actions-{node_id}")
+                    with actions:
+                        cancel_col, send_col = st.columns(2, gap="small")
+                        with cancel_col:
+                            if st.button(
+                                "取消",
+                                key=f"edit-cancel-{node_id}",
+                                icon=":material/close:",
+                                type="secondary",
+                                width="content",
+                            ):
+                                cancel_edit()
+                                st.rerun()
+                        with send_col:
+                            if st.button(
+                                "发送",
+                                key=f"edit-send-{node_id}",
+                                icon=":material/send:",
+                                type="primary",
+                                width="content",
+                            ):
+                                draft = str(
+                                    st.session_state.get(f"edit-area-{node_id}") or ""
+                                ).strip()
+                                if draft:
+                                    st.session_state["edit_submit_query"] = draft
+                                    st.rerun()
+            else:
+                st.markdown(msg["content"])
             if role == "assistant":
                 trace = msg.get("trace") or []
                 if trace:
@@ -2036,52 +2846,142 @@ def render_transcript() -> None:
                             render_trace_line(
                                 line, lambda html: st.markdown(html, unsafe_allow_html=True)
                             )
-            action_cols = st.columns([0.25, 0.25, 0.25, 0.25])
-            with action_cols[0]:
+
+            if is_editing:
+                continue
+
+            # Single left-aligned toolbar: version nav (if any) + message actions.
+            weights: list[float] = []
+            if sibling_count > 1 and not run_active:
+                weights.extend([0.045, 0.07, 0.045])  # <  n/m  >
+            weights.append(0.055)  # copy
+            if is_leaf:
+                weights.extend([0.055, 0.055])  # json, md
+            if msg.get("downloadable"):
+                weights.append(0.055)
+            if role == "user" and not run_active:
+                weights.append(0.055)
+            if role == "assistant" and not run_active:
+                weights.append(0.055)
+            weights.append(max(0.3, 1.0 - sum(weights)))
+            action_cols = st.columns(weights, gap="small")
+            slot = 0
+
+            if sibling_count > 1 and not run_active:
+                with action_cols[slot]:
+                    if st.button(
+                        "<",
+                        key=f"ver-prev-{node_id}",
+                        icon=":material/chevron_left:",
+                        type="tertiary",
+                        width="content",
+                    ):
+                        navigate_sibling(tree, node_id, -1)
+                        set_conversation(tree)
+                        persist_conversation()
+                        sync_session_url()
+                        st.rerun()
+                slot += 1
+                with action_cols[slot]:
+                    st.markdown(
+                        f'<div class="gf-version-label">{sibling_index} / {sibling_count}</div>',
+                        unsafe_allow_html=True,
+                    )
+                slot += 1
+                with action_cols[slot]:
+                    if st.button(
+                        ">",
+                        key=f"ver-next-{node_id}",
+                        icon=":material/chevron_right:",
+                        type="tertiary",
+                        width="content",
+                    ):
+                        navigate_sibling(tree, node_id, 1)
+                        set_conversation(tree)
+                        persist_conversation()
+                        sync_session_url()
+                        st.rerun()
+                slot += 1
+
+            with action_cols[slot]:
                 st.download_button(
-                    "复制导出",
+                    "复制",
                     data=msg["content"],
                     file_name=f"message-{idx + 1}.md",
                     mime="text/markdown",
-                    key=f"copy-{idx}",
-                    use_container_width=True,
+                    key=f"copy-{node_id}",
+                    icon=":material/content_copy:",
+                    type="tertiary",
+                    width="content",
                 )
-            if msg.get("downloadable"):
-                with action_cols[1]:
+            slot += 1
+            if is_leaf:
+                with action_cols[slot]:
                     st.download_button(
-                        "下载报告",
+                        "JSON",
+                        data=conversation_export_payload(messages),
+                        file_name=f"{st.session_state.get('session_id', 'chat')}.json",
+                        mime="application/json",
+                        key="export_json",
+                        icon=":material/data_object:",
+                        type="tertiary",
+                        width="content",
+                    )
+                slot += 1
+                with action_cols[slot]:
+                    st.download_button(
+                        "Markdown",
+                        data=export_transcript_markdown(messages),
+                        file_name=f"{st.session_state.get('session_id', 'chat')}.md",
+                        mime="text/markdown",
+                        key="export_md",
+                        icon=":material/description:",
+                        type="tertiary",
+                        width="content",
+                    )
+                slot += 1
+            if msg.get("downloadable"):
+                with action_cols[slot]:
+                    st.download_button(
+                        "报告",
                         data=msg["content"],
                         file_name="green-flags-report.md",
                         mime="text/markdown",
-                        key=f"dl-{idx}",
-                        use_container_width=True,
+                        key=f"dl-{node_id}",
+                        icon=":material/download:",
+                        type="tertiary",
+                        width="content",
                     )
-            if role == "user" and is_last and not st.session_state.get("active_run"):
-                with action_cols[2]:
-                    if st.button("编辑重发", key=f"edit-{idx}", use_container_width=True):
-                        st.session_state["composer_pending"] = msg["content"]
-                        st.session_state["messages"].pop(idx)
+                slot += 1
+            # Edit on user bubbles (ChatGPT: even when a reply already follows).
+            if role == "user" and not run_active:
+                with action_cols[slot]:
+                    if st.button(
+                        "编辑",
+                        key=f"edit-{node_id}",
+                        icon=":material/edit:",
+                        type="tertiary",
+                        width="content",
+                    ):
+                        queue_edit(node_id)
                         st.rerun()
-            if (
-                msg.get("retryable")
-                and msg.get("query")
-                and is_last
-                and not st.session_state.get("active_run")
-            ):
-                with action_cols[3]:
-                    if st.button("重试", key=f"retry-{idx}", use_container_width=True):
-                        st.session_state["composer_pending"] = msg["query"]
-                        st.session_state["messages"].pop(idx)
-                        if (
-                            st.session_state["messages"]
-                            and st.session_state["messages"][-1].get("role") == "user"
-                        ):
-                            st.session_state["messages"].pop()
+                slot += 1
+            # Regenerate on assistant bubbles → new sibling under same user parent.
+            if role == "assistant" and not run_active:
+                with action_cols[slot]:
+                    if st.button(
+                        "重新生成",
+                        key=f"regen-{node_id}",
+                        icon=":material/autorenew:",
+                        type="tertiary",
+                        width="content",
+                    ):
+                        queue_regenerate(node_id)
                         st.rerun()
 
 
 def render_follow_ups(run_active: bool) -> None:
-    messages = st.session_state.get("messages") or []
+    messages = visible_messages(get_conversation())
     if run_active or not messages:
         return
     last = messages[-1]
@@ -2093,6 +2993,7 @@ def render_follow_ups(run_active: bool) -> None:
         with cols[idx % 2]:
             if st.button(prompt, key=f"followup-{idx}", use_container_width=True):
                 st.session_state["composer_pending"] = prompt
+                st.session_state["editing_node_id"] = None
                 st.rerun()
 
 
@@ -2136,20 +3037,68 @@ def render_about_view() -> None:
     )
 
 
+def pin_composer_dock() -> None:
+    """Keep the composer dock fixed to the main pane bottom across scroll/resize."""
+    components.html(
+        """
+        <script>
+        (function () {
+          const doc = window.parent.document;
+          const win = window.parent;
+          function sync() {
+            const main = doc.querySelector('[data-testid="stMain"]');
+            if (!main) return;
+            const rect = main.getBoundingClientRect();
+            const root = doc.documentElement;
+            root.style.setProperty("--gf-main-left", rect.left + "px");
+            root.style.setProperty("--gf-main-width", rect.width + "px");
+            root.style.setProperty(
+              "--gf-main-bottom",
+              Math.max(0, win.innerHeight - rect.bottom) + "px"
+            );
+          }
+          sync();
+          if (win.__gfComposerPinned) return;
+          win.__gfComposerPinned = true;
+          win.addEventListener("resize", sync, { passive: true });
+          const main = doc.querySelector('[data-testid="stMain"]');
+          if (main) {
+            main.addEventListener("scroll", sync, { passive: true });
+            if (typeof ResizeObserver !== "undefined") {
+              new ResizeObserver(sync).observe(main);
+            }
+          }
+          const app = doc.querySelector('[data-testid="stAppViewContainer"]');
+          if (app && typeof MutationObserver !== "undefined") {
+            new MutationObserver(sync).observe(app, {
+              attributes: true,
+              subtree: true,
+              attributeFilter: ["style", "class", "aria-expanded"],
+            });
+          }
+          win.setInterval(sync, 800);
+        })();
+        </script>
+        """,
+        height=0,
+        width=0,
+    )
+
+
 def render_composer(run_active: bool) -> str | None:
     pending = st.session_state.pop("pending_prompt", None)
     if pending:
         st.session_state["composer_pending"] = pending
     default = st.session_state.pop("composer_pending", "")
     with st.form("composer", clear_on_submit=True):
-        text_col, action_col = st.columns([0.86, 0.14])
+        text_col, action_col = st.columns([0.86, 0.14], vertical_alignment="bottom", gap="small")
         with text_col:
             draft = st.text_area(
                 "向绿旗助手提问",
                 value=default,
-                placeholder="例如：我想避雷办理日本旅游签证，重点看材料、拒签原因和中介套路…",
+                placeholder="问任何避雷问题，或描述一个真实决策场景…",
                 key="composer_input",
-                height=112,
+                height=96,
                 label_visibility="collapsed",
                 disabled=run_active,
             )
@@ -2168,9 +3117,9 @@ def render_composer(run_active: bool) -> str | None:
 
 
 def render_top_nav(run_active: bool) -> str:
-    nav_col, theme_col = st.columns([0.78, 0.22], vertical_alignment="top")
+    dark = bool(st.session_state.get("dark", False))
+    nav_col, theme_col = st.columns([0.94, 0.06], vertical_alignment="center", gap="small")
     with nav_col:
-        st.markdown('<div class="gf-top-nav">', unsafe_allow_html=True)
         if hasattr(st, "segmented_control"):
             view = st.segmented_control(
                 "导航",
@@ -2190,9 +3139,17 @@ def render_top_nav(run_active: bool) -> str:
                 label_visibility="collapsed",
                 disabled=run_active,
             )
-        st.markdown("</div>", unsafe_allow_html=True)
     with theme_col:
-        st.toggle("深色模式", key="appearance_dark_toggle", on_change=sync_dark_toggle)
+        icon = ":material/light_mode:" if dark else ":material/dark_mode:"
+        if st.button(
+            "主题",
+            icon=icon,
+            key="shell_theme_toggle",
+            type="tertiary",
+            width="content",
+        ):
+            toggle_dark_mode()
+            st.rerun()
     st.session_state["shell_view"] = view
     return view
 
@@ -2219,34 +3176,6 @@ def render_sidebar(view: str, run_active: bool) -> tuple[list[str], int, bool]:
             new_chat()
             st.rerun()
         render_history_rail(st.session_state["session_id"], run_active)
-
-        st.markdown('<div class="gf-rail-label">导出</div>', unsafe_allow_html=True)
-        messages = st.session_state.get("messages") or []
-        export_payload = json.dumps(
-            {
-                "session_id": st.session_state.get("session_id"),
-                "topic_id": st.session_state.get("topic_id"),
-                "messages": messages,
-            },
-            ensure_ascii=False,
-            indent=2,
-        )
-        st.download_button(
-            "导出 JSON",
-            data=export_payload,
-            file_name=f"{st.session_state.get('session_id', 'chat')}.json",
-            mime="application/json",
-            use_container_width=True,
-            disabled=not messages,
-        )
-        st.download_button(
-            "导出 Markdown",
-            data=export_transcript_markdown(messages),
-            file_name=f"{st.session_state.get('session_id', 'chat')}.md",
-            mime="text/markdown",
-            use_container_width=True,
-            disabled=not messages,
-        )
         inject_button_state_overrides()
 
     return platforms, max_iter, deep_mode
@@ -2254,6 +3183,9 @@ def render_sidebar(view: str, run_active: bool) -> tuple[list[str], int, bool]:
 
 def main() -> None:
     init_state()
+    restore_session_from_url()
+    sync_dark_persistence()
+    sync_session_url()
     inject_design_system(st.session_state["dark"])
 
     job = st.session_state.get("active_run")
@@ -2269,7 +3201,31 @@ def main() -> None:
         render_about_view()
         return
 
-    has_history = bool(st.session_state["messages"]) or st.session_state.get("active_run")
+    regen = st.session_state.pop("regenerate_pending", None)
+    if regen and not run_active:
+        regen_platforms = list(regen.get("platforms") or []) or platforms
+        regen_max_iter = regen.get("max_iterations")
+        if regen_max_iter is None:
+            regen_max_iter = max_iter
+        regen_deep = regen.get("deep_mode")
+        if regen_deep is None:
+            regen_deep = deep_mode
+        start_chat_run(
+            str(regen["query"]),
+            regen_platforms,
+            int(regen_max_iter),
+            bool(regen_deep),
+            reuse_user_message=bool(regen.get("reuse_user_message")),
+            assistant_parent_id=regen.get("assistant_parent_id"),
+        )
+        st.rerun()
+
+    edit_query = st.session_state.pop("edit_submit_query", None)
+    if edit_query and not run_active:
+        apply_edit_and_run(str(edit_query), platforms, max_iter, deep_mode)
+        st.rerun()
+
+    has_history = has_messages(get_conversation()) or st.session_state.get("active_run")
     if has_history:
         render_transcript()
     else:
@@ -2282,9 +3238,15 @@ def main() -> None:
     render_follow_ups(run_active)
     query = render_composer(run_active)
     if query and not run_active:
-        start_chat_run(query, platforms, max_iter, deep_mode)
-        st.rerun()
+        # If an inline edit is open, composer send should not fork accidentally.
+        if st.session_state.get("editing_node_id"):
+            st.toast("请先在消息内完成编辑（发送 / 取消）", icon="✏️")
+        else:
+            start_chat_run(query, platforms, max_iter, deep_mode)
+            st.rerun()
     inject_button_state_overrides()
+    inject_edit_outside_click()
+    pin_composer_dock()
 
 
 if __name__ == "__main__":

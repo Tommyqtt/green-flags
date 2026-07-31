@@ -267,7 +267,8 @@ class ResearchWorkspaceStore:
                     id TEXT PRIMARY KEY,
                     title TEXT NOT NULL,
                     created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    conversation_json TEXT
                 );
 
                 CREATE TABLE IF NOT EXISTS topics (
@@ -362,12 +363,22 @@ class ResearchWorkspaceStore:
                     ON auth_recovery_attempts(session_id, topic_id, updated_at_utc);
                 """
             )
+            await self._migrate_schema(db)
             violations = await db.execute_fetchall("PRAGMA foreign_key_check")
             if violations:
                 raise WorkspaceConfigurationError(
                     f"workspace foreign_key_check failed: {len(violations)} violation(s)"
                 )
             await db.commit()
+
+    async def _migrate_schema(self, db: aiosqlite.Connection) -> None:
+        """Additive schema upgrades for existing workspace databases."""
+
+        session_cols = {
+            str(row[1]) for row in await db.execute_fetchall("PRAGMA table_info(sessions)")
+        }
+        if "conversation_json" not in session_cols:
+            await db.execute("ALTER TABLE sessions ADD COLUMN conversation_json TEXT")
 
     async def _immediate_write(
         self,
@@ -1164,7 +1175,10 @@ class ResearchWorkspaceStore:
         await self.init()
         async with self.connect() as db:
             session_rows = await db.execute_fetchall(
-                "SELECT id, title, created_at, updated_at FROM sessions WHERE id = ?",
+                """
+                SELECT id, title, created_at, updated_at, conversation_json
+                FROM sessions WHERE id = ?
+                """,
                 (session_id,),
             )
             if not session_rows:
@@ -1187,7 +1201,7 @@ class ResearchWorkspaceStore:
                 (session_id, CONTROL_TOPIC_INTENT),
             )
 
-        _sid, title, created_at, updated_at = session_rows[0]
+        _sid, title, created_at, updated_at, conversation_json = session_rows[0]
         messages = [
             {
                 "role": role,
@@ -1198,6 +1212,14 @@ class ResearchWorkspaceStore:
             for role, content, created_at, topic_id in message_rows
         ]
         topic_id = str(topic_rows[0][0]) if topic_rows else None
+        conversation: dict[str, Any] | None = None
+        if conversation_json:
+            try:
+                parsed = json.loads(str(conversation_json))
+            except json.JSONDecodeError:
+                parsed = None
+            if isinstance(parsed, dict) and "mapping" in parsed:
+                conversation = parsed
         return {
             "session_id": session_id,
             "title": title,
@@ -1205,7 +1227,35 @@ class ResearchWorkspaceStore:
             "updated_at": updated_at,
             "topic_id": topic_id,
             "messages": messages,
+            "conversation": conversation,
         }
+
+    async def save_session_conversation(
+        self, session_id: str, conversation: dict[str, Any]
+    ) -> bool:
+        """Persist the ChatGPT-style conversation tree for one session."""
+
+        await self.init()
+        if not isinstance(conversation.get("mapping"), dict):
+            return False
+        payload = json.dumps(
+            {
+                "mapping": conversation.get("mapping") or {},
+                "current_node": conversation.get("current_node"),
+            },
+            ensure_ascii=False,
+        )
+        async with self.connect() as db:
+            cursor = await db.execute(
+                """
+                UPDATE sessions
+                SET conversation_json = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (payload, _now_iso(), session_id),
+            )
+            await db.commit()
+            return cursor.rowcount > 0
 
     async def delete_session(self, session_id: str) -> list[str] | None:
         """Delete a session and return topic ids for vector-memory cleanup."""

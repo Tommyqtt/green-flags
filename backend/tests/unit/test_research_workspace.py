@@ -181,6 +181,54 @@ async def test_workspace_rename_session_updates_listing(tmp_path) -> None:
 
 
 @pytest.mark.asyncio
+async def test_workspace_persists_conversation_tree(tmp_path) -> None:
+    store = ResearchWorkspaceStore(tmp_path / "workspace.sqlite3")
+    topic = await store.ensure_topic(session_id="session-tree", query="签证避雷")
+    await store.record_message(
+        session_id="session-tree",
+        topic_id=topic.id,
+        role="user",
+        content="签证避雷",
+    )
+    conversation = {
+        "mapping": {
+            "client-created-root": {
+                "id": "client-created-root",
+                "parent": None,
+                "children": ["u1"],
+                "message": None,
+            },
+            "u1": {
+                "id": "u1",
+                "parent": "client-created-root",
+                "children": ["a1", "a2"],
+                "message": {"role": "user", "content": "签证避雷"},
+            },
+            "a1": {
+                "id": "a1",
+                "parent": "u1",
+                "children": [],
+                "message": {"role": "assistant", "content": "first"},
+            },
+            "a2": {
+                "id": "a2",
+                "parent": "u1",
+                "children": [],
+                "message": {"role": "assistant", "content": "second"},
+            },
+        },
+        "current_node": "a2",
+    }
+
+    assert await store.save_session_conversation("session-tree", conversation)
+    detail = await store.get_session_detail("session-tree")
+    assert detail is not None
+    assert detail["conversation"]["current_node"] == "a2"
+    assert set(detail["conversation"]["mapping"]["u1"]["children"]) == {"a1", "a2"}
+    assert not await store.save_session_conversation("missing-session", conversation)
+
+
+@pytest.mark.asyncio
 async def test_workspace_persists_platform_auth_probe_without_cookie(tmp_path) -> None:
     store = ResearchWorkspaceStore(tmp_path / "workspace.sqlite3")
     probe = PlatformAuthProbe(

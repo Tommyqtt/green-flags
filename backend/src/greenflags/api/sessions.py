@@ -7,9 +7,11 @@ past conversations and replay a session's transcript.
 
 from __future__ import annotations
 
+from typing import Any
+
 import structlog
 from fastapi import APIRouter, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from greenflags.api.run_control import session_has_active_run
 from greenflags.storage.qdrant_client import delete_topic_vectors
@@ -37,19 +39,34 @@ async def get_session(session_id: str) -> dict:
     return detail
 
 
-class SessionRenameRequest(BaseModel):
-    title: str = Field(min_length=1, max_length=60)
+class SessionUpdateRequest(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=60)
+    conversation: dict[str, Any] | None = None
+
+    @model_validator(mode="after")
+    def require_one_field(self) -> SessionUpdateRequest:
+        if self.title is None and self.conversation is None:
+            raise ValueError("provide title and/or conversation")
+        return self
 
 
 @router.patch("/sessions/{session_id}")
-async def rename_session(session_id: str, payload: SessionRenameRequest) -> dict[str, object]:
-    """Rename one chat session."""
+async def update_session(session_id: str, payload: SessionUpdateRequest) -> dict[str, object]:
+    """Rename a session and/or persist its conversation tree."""
 
     store = ResearchWorkspaceStore()
-    renamed = await store.rename_session(session_id, payload.title)
-    if not renamed:
-        raise HTTPException(status_code=404, detail="session not found")
-    return {"session_id": session_id, "title": payload.title.strip()[:60]}
+    updated: dict[str, object] = {"session_id": session_id}
+    if payload.title is not None:
+        renamed = await store.rename_session(session_id, payload.title)
+        if not renamed:
+            raise HTTPException(status_code=404, detail="session not found")
+        updated["title"] = payload.title.strip()[:60]
+    if payload.conversation is not None:
+        saved = await store.save_session_conversation(session_id, payload.conversation)
+        if not saved:
+            raise HTTPException(status_code=404, detail="session not found")
+        updated["conversation_saved"] = True
+    return updated
 
 
 @router.delete("/sessions/{session_id}")
